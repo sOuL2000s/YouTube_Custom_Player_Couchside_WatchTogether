@@ -10,7 +10,7 @@ services:
     #   YT_COOKIES      - contents of a Netscape cookies.txt from a throwaway YouTube account
     #   YT_PROXY        - e.g. http://user:pass@host:port (residential proxy)
     #   YT_MAX_CONCURRENCY - parallel yt-dlp jobs (default 3)
-    #   GOOGLE_CLIENT_ID - OAuth web client id; enables "Sign in with Google" (feed, likes, playlists). See README.
+    #   Torrent mode needs the optional `libtorrent` package (+ ffmpeg for compatibility mode) and real disk; see README (TORRENT_* variables).
     #   TURN_URLS + TURN_SECRET (or TURN_USERNAME + TURN_CREDENTIAL) - relay for voice/video/screen share on strict networks.
     #   STUN_URLS       - override the default public STUN servers. See README ("Optional: TURN relay").
 

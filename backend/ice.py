@@ -18,7 +18,8 @@ import os
 import re
 import time
 
-DEFAULT_STUN = "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+DEFAULT_STUN = ("stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302,stun:stun2.l.google.com:19302,"
+                "stun:stun.cloudflare.com:3478,stun:stun.nextcloud.com:443")
 _URL = re.compile(r"^(stuns?|turns?):[A-Za-z0-9._\-\[\]:%]+(\?transport=(udp|tcp))?$")
 
 

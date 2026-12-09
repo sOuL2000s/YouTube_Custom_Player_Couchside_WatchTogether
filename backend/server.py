@@ -17,9 +17,13 @@ A small, dependency-light API (only ``yt-dlp``) that powers the frontend:
     GET /api/comments?id=            top / newest comments
     GET /api/resolve?q=              classify any pasted URL / ID / handle
     GET /api/oembed?id=              tiny metadata fallback that never needs yt-dlp
-    GET /api/feed?channels=UC..,UC.. latest uploads of many channels (public RSS) - the signed-in feed
+    GET /api/home?topic=&page=       curated home-page shelves (cached, stale-while-revalidate, RSS fallback)
+    GET /api/feed?channels=UC..,UC.. latest uploads of many channels (public RSS)
     GET /api/room/ice                STUN/TURN servers for voice, video and screen sharing (WebRTC)
-    GET /api/auth/config             public Google OAuth client id ("Sign in with Google"), if configured
+
+    Torrent mode (see torrent_api.py / torrent_search.py / torrent_engine.py):
+    GET /api/torrent/search | resolve | info | list | status | stream | download | subtitle | compat
+    POST /api/torrent/add | upload | want | remove
 
     Watch Together (see rooms.py - rooms, chat, shared queue and a synced playback clock):
     POST /api/room/create | join | event | leave      JSON bodies
@@ -39,7 +43,8 @@ YT_PROXY             proxy URL passed to yt-dlp, e.g. http://user:pass@host:port
 YT_MAX_CONCURRENCY   max simultaneous yt-dlp extractions (default 6)
 YT_DEBUG             set to 1 to log every request
 STUN_URLS, TURN_URLS, TURN_SECRET | TURN_USERNAME + TURN_CREDENTIAL   see backend/ice.py (voice/video relay)
-GOOGLE_CLIENT_ID     OAuth "Web application" client id; turns on Sign in with Google (own feed, likes, playlists)
+TORRENT_*            torrent engine: TORRENT_DIR, TORRENT_KEY, TORRENT_MAX_ACTIVE, TORRENT_MAX_GB, TORRENT_ENGINE=off ...
+TORRENT_MIRRORS      extra mirror sites, e.g. "1337x=https://my.mirror;tpb=https://apibay.example"
 """
 
 import base64
@@ -60,7 +65,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import feed as feed_mod
 import ice as ice_mod
+import innertube
 import rooms as rooms_mod
+import torrent_api
+import torrent_engine
+import torrent_search
 from rooms import RoomError
 
 try:  # the API degrades gracefully (static files + oEmbed) if yt-dlp is missing
@@ -80,6 +89,9 @@ if not os.path.isdir(FRONTEND_DIR):
 
 MAX_CONCURRENCY = max(1, int(os.environ.get("YT_MAX_CONCURRENCY", "6")))
 _extract_slots = threading.BoundedSemaphore(MAX_CONCURRENCY)
+# comment extraction is slow (it can take a minute): it gets its own small pool so it can never starve search / home
+_comment_slots = threading.BoundedSemaphore(2)
+SLOT_WAIT = 25          # seconds a request waits for a free yt-dlp slot before it answers "busy" (the client retries)
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -116,31 +128,44 @@ PROXY = os.environ.get("YT_PROXY", "").strip() or None
 #  Tiny TTL cache
 # --------------------------------------------------------------------------- #
 class TTLCache:
-    def __init__(self, max_items=500):
+    """Entries stay readable for ``stale`` seconds after they expire, so a failing upstream can still be answered."""
+
+    def __init__(self, max_items=800):
         self._data = {}
         self._lock = threading.Lock()
         self._max = max_items
 
     def get(self, key):
+        """Fresh value or None."""
+        with self._lock:
+            hit = self._data.get(key)
+            if not hit or hit[0] < time.time():
+                return None
+            return hit[2]
+
+    def get_any(self, key):
+        """(value, fresh) - the value may be stale; (None, False) when unknown or gone."""
         with self._lock:
             hit = self._data.get(key)
             if not hit:
-                return None
-            expires, value = hit
-            if expires < time.time():
+                return None, False
+            fresh_until, stale_until, value = hit
+            now = time.time()
+            if stale_until < now:
                 self._data.pop(key, None)
-                return None
-            return value
+                return None, False
+            return value, fresh_until >= now
 
-    def set(self, key, value, ttl):
+    def set(self, key, value, ttl, stale=0):
         with self._lock:
             if len(self._data) >= self._max:
                 now = time.time()
-                for k in [k for k, (exp, _) in self._data.items() if exp < now]:
+                for k in [k for k, (_f, st, _v) in self._data.items() if st < now]:
                     self._data.pop(k, None)
                 while len(self._data) >= self._max:  # still full: drop oldest
                     self._data.pop(next(iter(self._data)), None)
-            self._data[key] = (time.time() + ttl, value)
+            now = time.time()
+            self._data[key] = (now + ttl, now + ttl + stale, value)
 
 
 CACHE = TTLCache()
@@ -153,6 +178,36 @@ def cached(key, ttl, producer):
     value = producer()
     CACHE.set(key, value, ttl)
     return value
+
+
+_inflight = set()
+_inflight_lock = threading.Lock()
+
+
+def swr(key, ttl, producer, stale=6 * 3600):
+    """Stale-while-revalidate: fresh -> return it; stale -> return it now and refresh in the background;
+    nothing cached -> produce synchronously. If producing fails and a stale copy exists, that is returned instead."""
+    value, fresh = CACHE.get_any(key)
+    if value is not None and fresh:
+        return value
+    if value is not None:
+        with _inflight_lock:
+            start_refresh = key not in _inflight
+            _inflight.add(key)
+        if start_refresh:
+            def refresh():
+                try:
+                    CACHE.set(key, producer(), ttl, stale)
+                except Exception:
+                    pass
+                finally:
+                    with _inflight_lock:
+                        _inflight.discard(key)
+            threading.Thread(target=refresh, daemon=True).start()
+        return value
+    fresh_value = producer()
+    CACHE.set(key, fresh_value, ttl, stale)
+    return fresh_value
 
 
 # --------------------------------------------------------------------------- #
@@ -438,7 +493,7 @@ def ytdlp_version():
         return None
 
 
-def ytdlp_extract(url, *, flat=True, items=None, comments=None):
+def ytdlp_extract(url, *, flat=True, items=None, comments=None, slots=None):
     """Run one yt-dlp extraction (bounded concurrency) and return the info dict."""
     if yt_dlp is None:
         raise ApiError(503, "ytdlp_missing", "yt-dlp is not installed on the server.",
@@ -472,7 +527,10 @@ def ytdlp_extract(url, *, flat=True, items=None, comments=None):
         opts["cookiefile"] = COOKIE_FILE
     if PROXY:
         opts["proxy"] = PROXY
-    with _extract_slots:
+    pool = slots or _extract_slots
+    if not pool.acquire(timeout=SLOT_WAIT):
+        raise ApiError(503, "busy", "The server is busy right now. Trying again in a moment.", detail="all extraction slots in use")
+    try:
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -486,6 +544,8 @@ def ytdlp_extract(url, *, flat=True, items=None, comments=None):
             raise
         except Exception as exc:  # DownloadError, ExtractorError, socket errors ...
             raise translate_error(exc)
+    finally:
+        pool.release()
 
 
 def _abs(url):
@@ -655,7 +715,8 @@ def int_param(params, name, default, lo, hi):
 # --------------------------------------------------------------------------- #
 def api_ping(_p):
     return {"status": "ok", "message": "server is active", "ytdlp": ytdlp_version(),
-            "cookies": bool(COOKIE_FILE), "proxy": bool(PROXY), "watch_together": True, "sign_in": bool(GOOGLE_CLIENT_ID), **ROOMS.stats()}
+            "cookies": bool(COOKIE_FILE), "proxy": bool(PROXY), "watch_together": True,
+            "torrents": torrent_engine.AVAILABLE, **ROOMS.stats()}
 
 
 def api_search(p):
@@ -697,29 +758,57 @@ def api_search(p):
             items = [i for i in items if i["kind"] == "video"]
         return {"query": q, "page": page, "size": size, "type": ftype, "items": items, "has_more": has_more}
 
-    return cached(("search", q, page, size, ftype, date, duration, sort), 600, produce)
+    return swr(("search", q, page, size, ftype, date, duration, sort), 600, produce)
+
+
+SUGGEST_ENDPOINTS = (
+    "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl={hl}&q={q}",
+    "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt&hl={hl}&q={q}&xhr=t",
+    "https://clients1.google.com/complete/search?client=youtube&ds=yt&hl={hl}&q={q}&gs_ri=youtube",
+)
+
+
+def parse_suggestions(raw):
+    """Plain JSON (client=firefox) or the JSONP-ish / nested format of client=youtube -> list of strings."""
+    raw = raw.strip()
+    m = re.search(r"\[.*\]", raw, re.S)
+    if not m:
+        return []
+    data = json.loads(m.group(0))
+    sugg = data[1] if isinstance(data, list) and len(data) > 1 and isinstance(data[1], list) else []
+    out = []
+    for item in sugg:
+        text = item[0] if isinstance(item, list) and item else item
+        if isinstance(text, str) and text.strip():
+            out.append(re.sub(r"</?b>", "", text).strip())
+    return out
 
 
 def api_suggest(p):
     q = (p.get("q") or "").strip()
     if not q:
         return []
+    hl = re.sub(r"[^A-Za-z-]", "", p.get("hl") or "en")[:8] or "en"
 
     def produce():
-        hl = re.sub(r"[^A-Za-z-]", "", p.get("hl") or "en")[:8] or "en"
-        url = ("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=" + hl +
-               "&q=" + urllib.parse.quote(q))
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        sugg = data[1] if len(data) > 1 and isinstance(data[1], list) else []
-        return [s for s in sugg if isinstance(s, str)][:12]
+        last = None
+        for template in SUGGEST_ENDPOINTS:            # each endpoint is blocked / rate limited independently
+            url = template.format(hl=hl, q=urllib.parse.quote(q))
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": f"{hl},en;q=0.8"})
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    out = parse_suggestions(resp.read().decode("utf-8", errors="ignore"))
+                if out:
+                    return out[:12]
+            except Exception as exc:
+                last = exc
+        if DEBUG and last:
+            print("suggest error:", last)
+        raise ApiError(502, "suggest_failed", "No suggestions right now.")
 
     try:
-        return cached(("suggest", q.lower(), p.get("hl")), 900, produce)
-    except Exception as exc:
-        if DEBUG:
-            print("suggest error:", exc)
+        return swr(("suggest", q.lower(), hl), 900, produce, stale=86400)
+    except Exception:
         return []
 
 
@@ -816,15 +905,55 @@ def norm_video_info(info, vid):
     }
 
 
+def _iso_to_epoch(text):
+    m = re.match(r"^(\d{4})-(\d\d)-(\d\d)", text or "")
+    if not m:
+        return None
+    import calendar
+    return calendar.timegm((int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, 0))
+
+
+def norm_from_page(d, vid):
+    """innertube.video_details() -> the same shape as norm_video_info() (a few fields stay empty)."""
+    return {
+        "kind": "video", "id": vid, "title": d.get("title") or "YouTube video",
+        "description": (d.get("description") or "")[:6000],
+        "channel": d.get("channel") or "", "uploader": d.get("channel") or "",
+        "channel_id": d.get("channel_id"), "channel_handle": None, "subscribers": None, "verified": False,
+        "view_count": d.get("view_count"), "like_count": None, "comment_count": None,
+        "duration": d.get("duration"), "timestamp": _iso_to_epoch(d.get("publish_date")),
+        "upload_date": (d.get("publish_date") or "")[:10].replace("-", "") or None,
+        "live_status": d.get("live_status"), "is_live": bool(d.get("is_live")),
+        "chapters": [], "tags": d.get("tags") or [], "categories": [d["category"]] if d.get("category") else [],
+        "age_limit": None, "availability": None, "embeddable": d.get("embeddable"),
+        "is_short": False, "thumbnail": video_thumb(vid), "source": "page", "partial": True,
+    }
+
+
+_prefetching = set()
+
+
+def prefetch_comments(vid):
+    """Warm the comment cache right after a video's details were read, so they are there when the person scrolls."""
+    if CACHE.get(("comments", vid, "top", 30)) is not None or vid in _prefetching:
+        return
+    _prefetching.add(vid)
+
+    def run():
+        try:
+            api_comments({"id": vid, "limit": "30"})
+        except Exception:
+            pass
+        finally:
+            _prefetching.discard(vid)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def api_video(p):
     vid = (p.get("id") or "").strip()
     if not VIDEO_ID_RE.match(vid):
         raise ApiError(400, "bad_id", "Invalid video id.")
     lite = p.get("lite") in ("1", "true")
-
-    def full():
-        info = ytdlp_extract(f"https://www.youtube.com/watch?v={vid}", flat=False)
-        return norm_video_info(info, vid)
 
     def light():
         meta = oembed(vid)
@@ -847,24 +976,67 @@ def api_video(p):
     hit = CACHE.get(key)
     if hit:
         return hit
-    try:
-        data = full()
-        CACHE.set(key, data, 3600)
+
+    # Race the two readers: yt-dlp is richer (likes, subscribers, chapters) but slow and often blocked; the page
+    # reader is quick. yt-dlp is given a head start; if it has not answered in time the page data is returned now
+    # and yt-dlp keeps going and upgrades the cache when it finishes.
+    box = {}
+    full_done = threading.Event()
+    page_done = threading.Event()
+
+    def run_full():
+        try:
+            data = norm_video_info(ytdlp_extract(f"https://www.youtube.com/watch?v={vid}", flat=False), vid)
+            box["full"] = data
+            CACHE.set(key, data, 3600, 86400)
+        except Exception as exc:
+            box["full_err"] = exc
+        finally:
+            full_done.set()
+
+    def run_page():
+        try:
+            box["page"] = norm_from_page(innertube.video_details(vid), vid)
+        except Exception as exc:
+            box["page_err"] = exc
+        finally:
+            page_done.set()
+
+    threading.Thread(target=run_full, daemon=True).start()
+    threading.Thread(target=run_page, daemon=True).start()
+    full_done.wait(timeout=PAGE_HEADSTART)
+    if "full" in box:
+        prefetch_comments(vid)
+        return box["full"]
+    page_done.wait(timeout=12)
+    if "page" in box:
+        data = box.get("full") or box["page"]
+        if "full" not in box:
+            CACHE.set(key, data, 120, 86400)           # short: the full record replaces it as soon as yt-dlp is done
+        prefetch_comments(vid)
         return data
-    except ApiError as first:
-        failure = first
-    # yt-dlp could not read the page (bot check, rate limit ...). oEmbed usually still works,
-    # so the page can still show a title + channel while the IFrame player does the real work.
+    full_done.wait(timeout=20)
+    if "full" in box:
+        prefetch_comments(vid)
+        return box["full"]
+    failure = box.get("full_err")
+    stale, _fresh = CACHE.get_any(key)
+    if stale:
+        return stale
+    # both readers failed. oEmbed usually still works, so the page can show a title + channel while the IFrame player does the real work.
     try:
         data = light()
-        data["warning"] = failure.code
-        CACHE.set(key, data, 300)
+        data["warning"] = getattr(failure, "code", "extract_failed")
+        CACHE.set(key, data, 120)
         return data
     except ApiError as gone:
         raise gone                      # oEmbed says 404: the video really is gone
     except Exception:
         return {"kind": "video", "id": vid, "title": "YouTube video", "channel": "",
-                "thumbnail": video_thumb(vid), "source": "minimal", "warning": failure.code}
+                "thumbnail": video_thumb(vid), "source": "minimal", "warning": getattr(failure, "code", "extract_failed")}
+
+
+PAGE_HEADSTART = 5.0                    # seconds yt-dlp gets before the quicker page reader's answer is used
 
 
 # ---- playlists / mixes / albums ------------------------------------------- #
@@ -1093,8 +1265,16 @@ def api_comments(p):
     limit = int_param(p, "limit", 20, 1, 50)
 
     def produce():
+        # 1) the page + InnerTube route: two quick requests, no yt-dlp slot needed
+        try:
+            items, total = innertube.comments(vid, sort, limit)
+            return {"id": vid, "sort": sort, "count": total, "items": items[:limit], "source": "page"}
+        except Exception as exc:
+            if DEBUG:
+                print("comments (page) failed:", exc)
+        # 2) yt-dlp, in its own small pool so a slow extraction cannot starve the rest of the app
         info = ytdlp_extract(f"https://www.youtube.com/watch?v={vid}", flat=False,
-                             comments={"limit": limit, "sort": sort})
+                             comments={"limit": limit, "sort": sort}, slots=_comment_slots)
         out = []
         for c in info.get("comments") or []:
             if not isinstance(c, dict) or c.get("parent") not in (None, "root") or not c.get("text"):
@@ -1106,9 +1286,9 @@ def api_comments(p):
                 "is_pinned": bool(c.get("is_pinned")), "is_hearted": bool(c.get("is_favorited")),
                 "by_uploader": bool(c.get("author_is_uploader")),
             })
-        return {"id": vid, "sort": sort, "count": _int(info.get("comment_count")), "items": out[:limit]}
+        return {"id": vid, "sort": sort, "count": _int(info.get("comment_count")), "items": out[:limit], "source": "ytdlp"}
 
-    return cached(("comments", vid, sort, limit), 600, produce)
+    return swr(("comments", vid, sort, limit), 1800, produce)
 
 
 # ---- resolve (clips etc.) --------------------------------------------------- #
@@ -1139,13 +1319,7 @@ def api_resolve(p):
     return parsed
 
 
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 FEEDS = feed_mod.FeedService()
-
-
-def api_auth_config(_p):
-    """Public OAuth client id for "Sign in with Google" (a client id is not a secret). Empty = sign-in not set up."""
-    return {"google_client_id": GOOGLE_CLIENT_ID, "enabled": bool(GOOGLE_CLIENT_ID)}
 
 
 def api_feed(p):
@@ -1156,6 +1330,184 @@ def api_feed(p):
     return FEEDS.latest(ids, limit=int_param(p, "limit", 120, 1, 300), per_channel=int_param(p, "per", 6, 1, 15))
 
 
+# ---- the home page ------------------------------------------------------------ #
+# Topic shelves. Each topic is a normal YouTube search (kept warm by a background thread, so the page opens instantly
+# and never depends on one slow request) with a public RSS fallback from well-known channels, which YouTube
+# does not bot-check. If both fail, the last good copy is served (stale-while-revalidate).
+HOME_TOPICS = {
+    "trending": {"label": "Trending", "q": "trending today", "channels": [
+        "UCq-Fj5jknLsUf-MWSy4_brA", "UCAuUUnT6oDeKwE6v1NGQxug", "UCBJycsmduvYEL83R_U4JriQ", "UCsXVk37bltHxD1rDPwtNM8Q",
+        "UC16niRr50-MSBwiO3YDb3RA", "UCHnyfMqiRRG1u-2MsSQLbXA"]},
+    "music": {"label": "Music", "q": "new music", "channels": ["UCq-Fj5jknLsUf-MWSy4_brA", "UC2pmfLm7iq6Ov1UwYrWYkZA"]},
+    "live": {"label": "Live", "q": "live now", "type": "live", "channels": ["UCSJ4gkVC6NrvII8umztf0Ow", "UCNye-wNBqNL5ZzHSJj3l8Bg"]},
+    "gaming": {"label": "Gaming", "q": "gaming", "channels": ["UC-lHJZR3Gqxm24_Vd_AJ5Yw", "UCKy1dAqELo0zrOtPkf0eTMw", "UCbu2SsF-Or3Rsn3NxqODImw"]},
+    "news": {"label": "News", "q": "news today", "channels": [
+        "UC16niRr50-MSBwiO3YDb3RA", "UCNye-wNBqNL5ZzHSJj3l8Bg", "UCknLrEdhRCp1aegoMqRaCZg", "UCoMdktPbSTixAyNGwb-UYkQ", "UCupvZG-5ko_eiXAupbDfxWw"]},
+    "podcasts": {"label": "Podcasts", "q": "podcast full episode", "channels": ["UCzQUP1qoWDoEbmsQxvdjxgQ", "UCAuUUnT6oDeKwE6v1NGQxug"]},
+    "programming": {"label": "Programming", "q": "programming tutorial", "channels": [
+        "UCsBjURrPoezykLs9EqgamOA", "UC8butISFwT-Wl7EV0hUK0BQ", "UC29ju8bIPH5as8OGnQzwJyA", "UCdngmbVKX1Tgre699-XLlUA", "UCWv7vMbMWH4-V0ZXdmDpPBA"]},
+    "science": {"label": "Science", "q": "science explained", "channels": [
+        "UCHnyfMqiRRG1u-2MsSQLbXA", "UCsXVk37bltHxD1rDPwtNM8Q", "UC6nSFpj9HTCZ5t-N3Rm3-HA", "UCZYTClx2T1of7BRZ86-8fow", "UCLA_DiR1FfKNvjuUpBHmylQ"]},
+    "sports": {"label": "Sports", "q": "sports highlights", "channels": ["UCiWLfSweyRNmLpgEHekhoAg", "UCWJ2lWNubArHWmf3FIHbfcQ"]},
+    "movies": {"label": "Movies", "q": "movie trailers", "channels": ["UCi8e0iOVk1fEOogdfu4YgfA", "UCKy1dAqELo0zrOtPkf0eTMw"]},
+    "cooking": {"label": "Cooking", "q": "cooking recipes", "channels": [
+        "UCbpMy0Fg74eXXkvxJrtEn3w", "UChBEbMKI1eCcejTtmI32UEw", "UCJHA_jMfCvEnv-3kRjTCQXw", "UCJFp8uSYCjXOMnkUyb3CQ3Q"]},
+    "lofi": {"label": "Lo-fi", "q": "lofi hip hop radio", "channels": ["UCSJ4gkVC6NrvII8umztf0Ow"]},
+}
+HOME_FILE = os.path.join(tempfile.gettempdir(), "couchside_home.json")
+HOME_TTL = 900
+
+
+def _good_for_home(items, topic):
+    """Drop what makes a shelf look broken: duplicates, Shorts, tiny clips, items without a thumbnail or title."""
+    live = topic.get("type") == "live"
+    out, seen = [], set()
+    for it in items:
+        if it.get("kind") != "video" or it["id"] in seen or not it.get("title"):
+            continue
+        if it.get("is_short"):
+            continue
+        dur = it.get("duration")
+        if not live and dur is not None and dur < 45:
+            continue
+        seen.add(it["id"])
+        out.append(it)
+    return out
+
+
+def _home_rss(topic):
+    items = FEEDS.latest(topic["channels"], limit=48, per_channel=8)["items"]
+    return _good_for_home(items, topic)
+
+
+def _home_search(tid, topic, page, size):
+    r = api_search({"q": topic["q"], "type": topic.get("type", "video"), "page": str(page), "size": str(size)})
+    items = _good_for_home(r.get("items") or [], topic)
+    if not items:
+        raise ApiError(502, "empty", "No videos came back.")
+    return {"topic": tid, "items": items, "page": page, "has_more": bool(r.get("has_more")), "source": "search"}
+
+
+def _save_home(data):
+    try:
+        store = {}
+        if os.path.isfile(HOME_FILE):
+            with open(HOME_FILE, "r", encoding="utf-8") as fh:
+                store = json.load(fh)
+        store[data["topic"]] = {"at": time.time(), "data": data}
+        tmp = HOME_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(store, fh)
+        os.replace(tmp, HOME_FILE)
+    except Exception:
+        pass
+
+
+def _load_home():
+    """Seed the cache from the last run, so even a cold start shows a full home page (marked stale, refreshed at once)."""
+    try:
+        with open(HOME_FILE, "r", encoding="utf-8") as fh:
+            store = json.load(fh)
+        for tid, rec in store.items():
+            if tid in HOME_TOPICS and time.time() - rec.get("at", 0) < 7 * 86400:
+                CACHE.set(("home", tid, 1, 24), rec["data"], 0, 7 * 86400)
+    except Exception:
+        pass
+
+
+def home_topic(tid, page=1, size=24):
+    topic = HOME_TOPICS[tid]
+    key = ("home", tid, page, size)
+    value, fresh = CACHE.get_any(key)
+    if value is not None and fresh:
+        return value
+
+    def produce():
+        try:
+            data = _home_search(tid, topic, page, size)
+        except Exception as exc:
+            if page != 1:
+                raise
+            items = _home_rss(topic)
+            if not items:
+                raise exc
+            data = {"topic": tid, "items": items[:size], "page": 1, "has_more": False, "source": "rss"}
+        if page == 1 and size == 24:
+            _save_home(data)
+        return data
+
+    if value is not None:                         # stale: answer now, refresh behind the scenes
+        return swr(key, HOME_TTL, produce, stale=7 * 86400)
+
+    # cold: race the search against the (fast) RSS fallback so the page is never blocked on a slow yt-dlp run
+    box, done = {}, threading.Event()
+
+    def run():
+        try:
+            box["data"] = produce()
+            CACHE.set(key, box["data"], HOME_TTL, 7 * 86400)
+        except Exception as exc:
+            box["err"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    done.wait(timeout=HOME_COLD_WAIT)
+    if "data" in box:
+        return box["data"]
+    if "err" in box and page != 1:
+        raise box["err"]
+    if page == 1:
+        items = _home_rss(topic)
+        if items:
+            return {"topic": tid, "items": items[:size], "page": 1, "has_more": False, "source": "rss"}
+        done.wait(timeout=25)
+        if "data" in box:
+            return box["data"]
+    err = box.get("err")
+    raise err if isinstance(err, ApiError) else ApiError(502, "home_failed", "Could not load videos right now.")
+
+
+HOME_COLD_WAIT = 7.0
+
+
+def api_home(p):
+    tid = (p.get("topic") or "trending").lower()
+    if tid not in HOME_TOPICS:
+        raise ApiError(400, "bad_topic", "Unknown topic.")
+    data = home_topic(tid, int_param(p, "page", 1, 1, 30), int_param(p, "size", 24, 6, 50))
+    return {**data, "topics": [{"id": k, "label": v["label"]} for k, v in HOME_TOPICS.items()]}
+
+
+def warm_home_loop(interval=600):
+    """Keep every topic shelf fresh in the background (one at a time, so it never competes with real requests)."""
+    time.sleep(1.0)
+    while True:
+        for tid in list(HOME_TOPICS):
+            try:
+                value, fresh = CACHE.get_any(("home", tid, 1, 24))
+                if not fresh:
+                    CACHE.set(("home", tid, 1, 24), _warm_one(tid), HOME_TTL, 7 * 86400)
+            except Exception as exc:
+                if DEBUG:
+                    print("warm", tid, exc)
+            time.sleep(2.5)
+        time.sleep(interval)
+
+
+def _warm_one(tid):
+    topic = HOME_TOPICS[tid]
+    try:
+        data = _home_search(tid, topic, 1, 24)
+    except Exception:
+        items = _home_rss(topic)
+        if not items:
+            raise
+        data = {"topic": tid, "items": items[:24], "page": 1, "has_more": False, "source": "rss"}
+    _save_home(data)
+    return data
+
+
 def api_room_ice(_p):
     """STUN/TURN servers for voice, video and screen sharing (see backend/ice.py)."""
     return ice_mod.ice_servers()
@@ -1163,7 +1515,7 @@ def api_room_ice(_p):
 
 ROUTES = {
     "/api/room/ice": api_room_ice,
-    "/api/auth/config": api_auth_config, "/api/feed": api_feed,
+    "/api/home": api_home, "/api/feed": api_feed,
     "/api/ping": api_ping, "/api/health": api_ping, "/api/search": api_search,
     "/api/suggest": api_suggest, "/api/refine": api_refine, "/api/video": api_video,
     "/api/playlist": api_playlist, "/api/channel": api_channel, "/api/related": api_related,
@@ -1175,7 +1527,25 @@ ROUTES = {
 # Watch Together: in-memory rooms, shared by every request thread
 ROOMS = rooms_mod.RoomManager()
 
+def _torrent_get(fn):
+    def run(p):
+        torrent_api.check_key(p)
+        return fn(p)
+    return run
+
+
+def _torrent_post(fn):
+    def run(b):
+        torrent_api.check_key(b)
+        return fn(b)
+    return run
+
+
+ROUTES.update({path: _torrent_get(fn) for path, fn in torrent_api.JSON_GET.items() if path != "/api/torrent/status"})
+ROUTES["/api/torrent/status"] = torrent_api.api_status
+
 POST_ROUTES = {
+    **{path: _torrent_post(fn) for path, fn in torrent_api.JSON_POST.items()},
     "/api/room/create": lambda b: ROOMS.create(b),
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
@@ -1210,7 +1580,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Range, X-Torrent-Key")
         self.send_header("Access-Control-Max-Age", "86400")
         self.end_headers()
 
@@ -1228,6 +1598,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path.rstrip("/") == "/api/room/stream":
             self._room_stream(parts)
+        elif parts.path.rstrip("/") in torrent_api.STREAM_GET:
+            params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+            try:
+                torrent_api.handle_stream(self, parts.path.rstrip("/"), params)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True
         elif parts.path.startswith("/api/"):
             self._api(parts)
         else:
@@ -1235,6 +1611,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path.rstrip("/") == "/api/torrent/upload":
+            return self._torrent_upload(parts)
         handler = POST_ROUTES.get(parts.path.rstrip("/"))
         if handler is None:
             self._json({"error": "Unknown endpoint", "code": "not_found"}, 404)
@@ -1242,12 +1620,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             body = self._read_json()
             self._json(handler(body))
-        except (ApiError, RoomError) as exc:
+        except (ApiError, RoomError, torrent_api.TorrentApiError) as exc:
             self._json(exc.payload(), exc.status)
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
             print(f"[error] POST {parts.path}: {type(exc).__name__}: {exc}")
+            self._json({"error": "Internal server error", "code": "internal"}, 500)
+
+    def _torrent_upload(self, parts):
+        """A .torrent file chosen by the person, sent as raw bytes (no JSON, no base64)."""
+        params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+        try:
+            torrent_api.check_key(params, self.headers)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > torrent_engine.MAX_TORRENT_FILE:
+                raise torrent_api.TorrentApiError(413, "bad_size", "That .torrent file is empty or too large.")
+            blob = self.rfile.read(length)
+            self._json(torrent_api.add_uploaded(blob, keep=params.get("keep") == "1"))
+        except torrent_api.TorrentApiError as exc:
+            self._json(exc.payload(), exc.status)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            print(f"[error] torrent upload: {type(exc).__name__}: {exc}")
             self._json({"error": "Internal server error", "code": "internal"}, 500)
 
     def _read_json(self):
@@ -1328,7 +1724,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query, keep_blank_values=True).items()}
         try:
             self._json(handler(params))
-        except (ApiError, RoomError) as exc:
+        except (ApiError, RoomError, torrent_api.TorrentApiError) as exc:
             self._json(exc.payload(), exc.status)
         except (BrokenPipeError, ConnectionResetError):
             return
@@ -1363,9 +1759,24 @@ class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 64
 
 
+def _configure_torrents():
+    """TORRENT_MIRRORS="1337x=https://a.example,https://b.example;tpb=https://c.example" adds mirror sites."""
+    extra = {}
+    for chunk in os.environ.get("TORRENT_MIRRORS", "").split(";"):
+        if "=" in chunk:
+            name, urls = chunk.split("=", 1)
+            extra[name.strip().lower()] = [u.strip() for u in urls.split(",") if u.strip()]
+    torrent_search.set_extra_mirrors(extra)
+
+
 def main():
+    _configure_torrents()
+    _load_home()
+    if os.environ.get("YT_HOME_WARM", "1") not in ("0", "false", ""):
+        threading.Thread(target=warm_home_loop, daemon=True).start()
     server = ThreadedServer(("", PORT), Handler)
-    print(f"YouTube Custom Player running at http://localhost:{PORT}")
+    print(f"Couchside running at http://localhost:{PORT}")
+    print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"
           f"{'  cookies: on' if COOKIE_FILE else ''}{'  proxy: on' if PROXY else ''}")
     try:

@@ -326,7 +326,7 @@ export function renderRoom({ segs }) {
       h('h2', null, 'You are invited to watch together'),
       h('p', { class: 'muted' }, `Room ${code} · ${info.online || info.members} ${(info.online || info.members) === 1 ? 'person' : 'people'} here`),
       v && h('div', { class: 'invite-video' },
-        h('img', { src: v.thumbnail || thumbFor(v.id), alt: '', referrerpolicy: 'no-referrer' }),
+        v.kind === 'torrent' ? h('div', { class: 'thumb-bt', style: 'width:120px;aspect-ratio:16/9;border-radius:8px;background:#2a2340' }, icon('film', 30)) : h('img', { src: v.thumbnail || thumbFor(v.id), alt: '', referrerpolicy: 'no-referrer' }),
         h('div', null, h('strong', null, v.title || 'A video'), h('div', { class: 'muted' }, info.playing ? 'Playing now' : 'Paused'))),
       h('label', { class: 'field-label' }, 'Your name', nameInput),
       joinBtn, error,

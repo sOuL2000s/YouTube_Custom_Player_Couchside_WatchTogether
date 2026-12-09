@@ -111,21 +111,38 @@ function send(type, payload = {}) {
 
 /** Signalling (WebRTC), drawing and reactions use their own ordered lane: a busy whiteboard must never delay play/pause. */
 let fastChain = Promise.resolve();
-export function sendFast(type, payload = {}) {
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Fire-and-forget lane for signalling, drawing and reactions. `retries` matters on bad networks: a single lost
+ * offer / answer / ICE candidate would leave a call silent forever, so signalling is retried with backoff (and
+ * stays in order). Ephemeral things (strokes while drawing, emoji) are not worth waiting for.
+ */
+export function sendFast(type, payload = {}, { retries = 0, delivery = false } = {}) {
   if (!R.code) return Promise.resolve(null);
   const job = fastChain.then(async () => {
-    if (!R.code) return null;
-    try { return await request('POST', '/api/room/event', { code: R.code, token: R.token, type, ...payload }); }
-    catch (err) {
-      if (err.code === 'not_member' || err.code === 'room_not_found') scheduleReconnect(0);
-      return null;
+    for (let attempt = 0; ; attempt++) {
+      if (!R.code) return null;
+      try {
+        const res = await request('POST', '/api/room/event', { code: R.code, token: R.token, type, ...payload });
+        // the server says whether the other person's connection was open: if not (their Wi-Fi dropped for a moment), try again shortly
+        if (delivery && res && res.delivered === false && attempt < retries + 2) { await sleepMs(Math.min(3000, 400 * (attempt + 1))); continue; }
+        return res;
+      } catch (err) {
+        if (err.code === 'not_member' || err.code === 'room_not_found') { scheduleReconnect(0); return null; }
+        if (err.status === 429) { await sleepMs(400 + attempt * 400); if (attempt < retries + 2) continue; return null; }
+        if (attempt >= retries || (err.status >= 400 && err.status < 500)) return null;
+        await sleepMs(Math.min(4000, 250 * 2 ** attempt));
+      }
     }
   });
   fastChain = job.catch(() => null);
   return job;
 }
-export const sendRtc = (to, kind, data) => sendFast('rtc', { to, kind, data });
-export const sendMedia = (media) => sendFast('media', media);
+export const sendRtc = (to, kind, data) => {
+  if (R.members.length && R.members.find((m) => m.mid === to)?.online === false && kind === 'ice') return Promise.resolve(null);     // gone: nothing to deliver to
+  return sendFast('rtc', { to, kind, data }, { retries: 6, delivery: kind === 'offer' || kind === 'answer' });
+};
+export const sendMedia = (media) => sendFast('media', media, { retries: 6 });
 export const sendDraw = (payload) => sendFast('draw', payload);
 export const sendReaction = (emoji) => sendFast('react', { emoji });
 
@@ -427,6 +444,8 @@ function slimItem(it) {
     duration: it.duration, thumbnail: it.thumbnail, live_status: it.live_status, is_short: it.is_short,
     view_count: it.view_count, timestamp: it.timestamp,
     by: it.by || '', by_mid: it.by_mid || null,        // who queued it (the server sets this itself for new items)
+    played: !!it.played,
+    ...(it.kind === 'torrent' && it.torrent ? { kind: 'torrent', torrent: it.torrent } : {}),   // everybody adds the magnet to their own client
   };
 }
 
@@ -547,6 +566,7 @@ const queueHook = {
   take: (qid) => send('queue_take', { qid }),
   move: (qid, to) => send('queue_move', { qid, to }),
   clear: () => send('queue_clear'),
+  unplay: (qid) => send('queue_unplay', qid ? { qid } : {}),
 };
 
 // ---------------------------------------------------------- people actions --

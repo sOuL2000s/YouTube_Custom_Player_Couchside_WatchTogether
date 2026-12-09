@@ -19,6 +19,12 @@ export function avatar(name, src, size = 36) {
 
 export function thumb(item, { badge = true } = {}) {
   const wrap = h('div', { class: 'thumb' });
+  if (item.kind === 'torrent') {                         // no artwork for a torrent: a tinted tile with the file type
+    const ext = (item.title.match(/\.(\w{2,4})$/) || [])[1] || 'video';
+    wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.torrent?.name || item.title)} 50% 28%),hsl(${(hueOf(item.title) + 50) % 360} 50% 20%))` }, icon('film', 30)),
+      h('span', { class: 'badge' }, item.torrent?.size ? fmtSize(item.torrent.size) : 'torrent'));
+    return wrap;
+  }
   const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail || (item.id ? thumbFor(item.id) : '') });
   let tried = 0;
   img.addEventListener('error', () => {
@@ -55,7 +61,10 @@ export function iconButton(name, label, onClick, cls = '') {
 }
 
 // --------------------------------------------------------------- targets --
+const fmtSize = (n) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; n = Number(n) || 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return `${n >= 100 || !i ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`; };
+
 function openItem(item, { ctx = null } = {}) {
+  if (item.kind === 'torrent') { playItem(item); return navigate(itemHref(item)); }
   if (item.kind === 'playlist') return navigate(href(routes.playlist(item.id)));
   if (item.kind === 'channel') return navigate(href(routes.channel(item.handle || item.id)));
   playItem(item);
@@ -63,6 +72,7 @@ function openItem(item, { ctx = null } = {}) {
 }
 
 export function itemHref(item) {
+  if (item.kind === 'torrent' && item.torrent) return href(routes.torrents('watch', item.torrent.hash, item.torrent.file));
   if (item.kind === 'playlist') return href(routes.playlist(item.id));
   if (item.kind === 'channel') return href(routes.channel(item.handle || item.id));
   return href(routes.watch({ id: item.id }));
@@ -120,6 +130,13 @@ export function itemMenuEntries(item, { inHistory = false } = {}) {
     ];
   }
   if (item.kind === 'channel') return [];
+  if (item.kind === 'torrent') {
+    return [
+      { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
+      { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+      { icon: 'link', label: 'Copy magnet link', onClick: () => copyText(item.torrent.magnet).then(() => toast('Magnet link copied')) },
+    ];
+  }
   return [
     { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
     { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },

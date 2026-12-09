@@ -9,7 +9,6 @@ import { initControls, toggleQueue } from './controls.js';
 import { initSearch, focusSearch, setSearchText } from './search.js';
 import { initWakeup } from './wakeup.js';
 import { initMini } from './mini.js';
-import { initAccount } from './accountui.js';
 import { initRoomUI, openRoomDialog, closeDrawer as closeRoomDrawer } from './roomui.js';
 import { initCallUI, callKey } from './callui.js';
 import { closeMenu } from './ui.js';
@@ -35,9 +34,16 @@ function renderRoute(r) {
   closeMenu();
   cleanup?.();
   cleanup = null;
-  S.ui.route = r.name;
-  if (r.name === 'watch') S.ui.pip = false;          // opening a watch page always shows the full player
-  document.body.dataset.route = r.name;
+  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch');     // a torrent player page behaves like a watch page
+  S.ui.route = watching ? 'watch' : r.name;
+  if (watching) S.ui.pip = false;                    // opening a watch page always shows the full player
+  else { S.ui.pip = !!(S.current?.id || S.native); S.ui.lastPage = r.path || '/'; }   // where the miniplayer sends you back to
+  const torrentMode = r.name === 'torrents';
+  if (torrentMode !== (S.ui.mode === 'torrent')) { S.ui.mode = torrentMode ? 'torrent' : 'yt'; emit('mode', S.ui.mode); }
+  if (torrentMode) saveSettings({ mode: 'torrent' }); else if (S.settings.mode !== 'yt') saveSettings({ mode: 'yt' });
+  document.body.dataset.mode = S.ui.mode;
+  document.body.dataset.route = S.ui.route;
+  emit('pip', S.ui.pip);
   const seq = ++renderSeq;
   const fn = VIEWS[r.name] || VIEWS.home;
   try {
@@ -49,9 +55,10 @@ function renderRoute(r) {
     clear($('#view'));
     $('#view').append(h('div', { class: 'error-box' }, icon('alert', 40), h('h3', null, 'Something broke on this page'), h('p', null, String(err.message || err)), h('button', { class: 'btn btn-primary', onClick: () => location.reload() }, 'Reload')));
   }
-  if (r.name !== 'results') setSearchText('');
+  if (r.name === 'torrents' && r.segs[1] === 'search') setSearchText(r.segs.slice(2).join('/'));
+  else if (r.name !== 'results') setSearchText('');
   else setSearchText(r.params.q || '');
-  if (r.name !== 'watch' && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', feed: 'Subscriptions – Couchside', library: 'Library – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
+  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   window.scrollTo(0, 0);
   requestAnimationFrame(syncShell);
@@ -71,7 +78,6 @@ function init() {
   initMini();
   initRoomUI();
   initCallUI();
-  initAccount();
 
   $('#btnTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
   $('#btnMenu').addEventListener('click', () => {

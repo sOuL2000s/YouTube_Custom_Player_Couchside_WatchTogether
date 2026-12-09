@@ -80,7 +80,24 @@ function explain(err, what) {
 }
 
 // --------------------------------------------------------------- devices ----
-const AUDIO = () => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(C.micId ? { deviceId: { ideal: C.micId } } : {}) });
+const AUDIO = () => ({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: { ideal: 1 }, ...(C.micId ? { deviceId: { ideal: C.micId } } : {}) });
+
+/** getUserMedia that does not give up on the first refusal: a missing saved device or an unsupported constraint falls back to plain defaults. */
+async function getMedia(kind) {
+  const attempts = kind === 'audio'
+    ? [{ audio: AUDIO() }, { audio: { echoCancellation: true, noiseSuppression: true } }, { audio: true }]
+    : [{ video: VIDEO() }, { video: { width: { ideal: 480 }, frameRate: { ideal: 15 } } }, { video: true }];
+  let last;
+  for (const constraints of attempts) {
+    try { return await navigator.mediaDevices.getUserMedia(constraints); }
+    catch (err) {
+      last = err;
+      if (!['OverconstrainedError', 'NotFoundError', 'NotReadableError', 'AbortError', 'TypeError'].includes(err?.name)) throw err;   // permission problems will not get better with other constraints
+      if (err.name === 'NotFoundError' && C[kind === 'audio' ? 'micId' : 'camId']) { C[kind === 'audio' ? 'micId' : 'camId'] = ''; }   // the saved device is gone
+    }
+  }
+  throw last;
+}
 const VIDEO = () => ({ width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 }, ...(C.camId ? { deviceId: { ideal: C.camId } } : {}) });
 
 export async function listDevices() {
@@ -123,9 +140,9 @@ export async function startMic() {
   if (!supports.media()) { toast(explain(null, 'mic'), { timeout: 6000 }); return false; }
   try {
     resumeAudio();
-    const s = await navigator.mediaDevices.getUserMedia({ audio: AUDIO() });
+    const s = await getMedia('audio');
     const track = s.getAudioTracks()[0];
-    track.onended = () => { if (local.mic === track) { stopMic(); toast('Your microphone was disconnected.'); } };
+    track.onended = () => { if (local.mic === track) { stopMic().then(() => { toast('Your microphone was disconnected. Trying another one…', { timeout: 3000 }); C.micId = ''; return startMic(); }); } };
     local.mic = track;
     ensureCamStream().addTrack(track);
     C.mic = true;
@@ -157,9 +174,10 @@ export async function startCam() {
   if (!R.code) return false;
   if (!supports.media()) { toast(explain(null, 'cam'), { timeout: 6000 }); return false; }
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ video: VIDEO() });
+    const s = await getMedia('video');
     const track = s.getVideoTracks()[0];
     track.onended = () => { if (local.cam === track) { stopCam(); toast('Your camera was disconnected.'); } };
+    try { track.contentHint = 'motion'; } catch { /* optional */ }
     local.cam = track;
     ensureCamStream().addTrack(track);
     C.cam = true;
@@ -193,6 +211,7 @@ export async function startScreen() {
     const a = s.getAudioTracks()[0] || null;
     if (!v) { s.getTracks().forEach((t) => t.stop()); return false; }
     v.onended = () => stopScreen();               // the browser's own "Stop sharing" button
+    try { v.contentHint = a ? 'motion' : 'detail'; } catch { /* optional */ }
     local.screenV = v; local.screenA = a;
     local.screenStream = new MediaStream([v, ...(a ? [a] : [])]);
     C.screen = true;
@@ -231,6 +250,13 @@ class Peer {
     this.streams = new Map();    // remote stream id -> MediaStream
     this.pendingIce = [];
     this.chain = Promise.resolve();
+    this.quality = 1;            // 0.12..1: share of the nominal video bitrate this link can carry right now
+    this.good = 0;               // consecutive clean measurements (to climb back up)
+    this.bad = 0;                // consecutive bad measurements (to drop video entirely when audio is at risk)
+    this.videoOff = false;
+    this.recoveries = 0;
+    this.stats = { loss: 0, rtt: 0 };
+    this.timers = {};
   }
 }
 
@@ -271,7 +297,7 @@ async function ensurePeer(mid) {
   const servers = await iceServers();
   p = peers.get(mid);                                  // another call may have created it while we waited
   if (p) return p;
-  const pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle' });
+  const pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
   p = new Peer(mid, pc);
   peers.set(mid, p);
 
@@ -279,9 +305,14 @@ async function ensurePeer(mid) {
   pc.onnegotiationneeded = async () => {
     try {
       p.makingOffer = true;
-      await pc.setLocalDescription();
+      const offer = await pc.createOffer();
+      if (pc.signalingState !== 'stable') return;                           // an answer / offer arrived meanwhile: perfect negotiation will retry
+      await pc.setLocalDescription({ type: offer.type, sdp: tuneSdp(offer.sdp) });
       sendRtc(mid, 'offer', pc.localDescription.toJSON());
-    } catch (err) { console.warn('negotiation', err); } finally { p.makingOffer = false; }
+    } catch (err) {
+      console.warn('negotiation', err);
+      try { await pc.setLocalDescription(); sendRtc(mid, 'offer', pc.localDescription.toJSON()); } catch { /* the next change retries */ }
+    } finally { p.makingOffer = false; }
   };
   pc.ontrack = (ev) => {
     const stream = ev.streams[0] || new MediaStream([ev.track]);
@@ -292,11 +323,15 @@ async function ensurePeer(mid) {
     changed();
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'failed') { try { pc.restartIce(); } catch { /* closed */ } }
+    const st = pc.connectionState;
+    clearTimeout(p.timers.recover);
+    if (st === 'connected') { p.recoveries = 0; }
+    else if (st === 'disconnected') p.timers.recover = setTimeout(() => recover(p), 2500);       // a short blip often heals by itself
+    else if (st === 'failed') recover(p);
     changed();
   };
   pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === 'failed') { try { pc.restartIce(); } catch { /* closed */ } }
+    if (pc.iceConnectionState === 'failed') recover(p);
   };
 
   // give the new peer everything I am publishing
@@ -319,6 +354,7 @@ function closePeer(mid) {
   const p = peers.get(mid);
   if (!p) return;
   peers.delete(mid);
+  Object.values(p.timers).forEach(clearTimeout);
   for (const stream of [...p.streams.values()]) dropStream(p, stream);
   unwatchLevel(mid);
   C.speaking.delete(mid);
@@ -351,28 +387,151 @@ async function handleSignal(p, kind, data) {
   await pc.setRemoteDescription(data);
   for (const c of p.pendingIce.splice(0)) { try { await pc.addIceCandidate(c); } catch { /* stale */ } }
   if (kind === 'offer') {
-    await pc.setLocalDescription();
+    try {
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription({ type: answer.type, sdp: tuneSdp(answer.sdp) });
+    } catch { await pc.setLocalDescription(); }
     sendRtc(p.mid, 'answer', pc.localDescription.toJSON());
   }
 }
 
+// ------------------------------------------------- recovery on bad networks -----
+/**
+ * A call has to survive Wi-Fi hand-overs, sleeping laptops and flaky mobile data. Escalation:
+ *   1. ICE restart (new candidates, same connection)  2. a few seconds later, if still down: a brand-new connection.
+ * Both sides may do it at the same time; perfect negotiation sorts that out.
+ */
+function recover(p) {
+  if (peers.get(p.mid) !== p) return;
+  const st = p.pc.connectionState;
+  if (st === 'connected' || st === 'closed') return;
+  p.recoveries++;
+  if (p.recoveries <= 2) {
+    try { p.pc.restartIce(); } catch { /* closed */ }
+    p.timers.rebuild = setTimeout(() => { if (peers.get(p.mid) === p && !['connected', 'connecting'].includes(p.pc.connectionState)) recover(p); }, 6000);
+    return;
+  }
+  if (p.recoveries === 3 || p.recoveries % 4 === 0) {
+    const mid = p.mid;
+    closePeer(mid);
+    const m = R.members.find((x) => x.mid === mid);
+    if (R.code && m?.online && (C.mic || C.cam || C.screen || m.media?.mic || m.media?.cam || m.media?.screen)) {
+      const carry = p.recoveries;
+      ensurePeer(mid).then((np) => { np.recoveries = carry; });
+    }
+    if (p.recoveries >= 8 && !relayWarned) {
+      relayWarned = true;
+      toast("Can't connect directly to someone on this network. A TURN relay on the server would fix this (see README).", { timeout: 9000 });
+    }
+  } else {
+    p.timers.rebuild = setTimeout(() => recover(p), 5000);
+  }
+}
+let relayWarned = false;
+
+function nudgeAllIfBroken() {
+  for (const p of peers.values()) if (!['connected', 'connecting', 'new'].includes(p.pc.connectionState)) { p.recoveries = Math.min(p.recoveries, 1); recover(p); }
+}
+
+/** Network came back / changed: nudge every connection that is not healthy. */
+function nudgeAll() {
+  for (const p of peers.values()) {
+    if (p.pc.connectionState !== 'connected') { p.recoveries = Math.min(p.recoveries, 1); recover(p); }
+    else { try { p.pc.restartIce(); } catch { /* closed */ } }
+  }
+}
+
+/**
+ * Opus tuned for bad links: in-band FEC (survives packet loss), DTX (silence costs nothing), mono and a modest bitrate.
+ * Plain SDP text edit; if anything looks unfamiliar the original is returned unchanged.
+ */
+function tuneSdp(sdp) {
+  try {
+    const m = /a=rtpmap:(\d+) opus\/48000\/2/.exec(sdp);
+    if (!m) return sdp;
+    const pt = m[1];
+    const want = { useinbandfec: 1, usedtx: 1, stereo: 0, 'sprop-stereo': 0, maxaveragebitrate: 40000, minptime: 10 };
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    const f = re.exec(sdp);
+    if (f) {
+      const cur = Object.fromEntries(f[1].split(';').filter(Boolean).map((kv) => { const [k, ...v] = kv.split('='); return [k.trim(), v.join('=')]; }));
+      const merged = { ...cur, ...want };
+      return sdp.replace(re, `a=fmtp:${pt} ${Object.entries(merged).map(([k, v]) => `${k}=${v}`).join(';')}`);
+    }
+    return sdp.replace(m[0], `${m[0]}\r\na=fmtp:${pt} ${Object.entries(want).map(([k, v]) => `${k}=${v}`).join(';')}`);
+  } catch { return sdp; }
+}
+
+/** Every few seconds: how much of my video is being lost on the way to each person? Shrink video before audio suffers. */
+async function measure() {
+  let dirty = false;
+  for (const p of peers.values()) {
+    if (p.pc.connectionState !== 'connected') continue;
+    let loss = 0, rtt = 0, n = 0;
+    try {
+      const report = await p.pc.getStats();
+      report.forEach((r) => {
+        if (r.type === 'remote-inbound-rtp') {
+          if (typeof r.fractionLost === 'number') loss = Math.max(loss, r.fractionLost);
+          if (typeof r.roundTripTime === 'number') rtt = Math.max(rtt, r.roundTripTime * 1000);
+          n++;
+        }
+      });
+    } catch { continue; }
+    if (!n) continue;
+    p.stats = { loss, rtt };
+    const before = p.quality, beforeOff = p.videoOff;
+    if (loss > 0.08 || rtt > 700) {
+      p.bad++; p.good = 0;
+      p.quality = Math.max(0.12, p.quality * (loss > 0.2 ? 0.5 : 0.7));
+      if (p.bad >= 3 && p.quality <= 0.13 && (loss > 0.15 || rtt > 1200)) p.videoOff = true;      // protect the voice: stop the video until the link recovers
+    } else if (loss < 0.02 && rtt < 350) {
+      p.good++; p.bad = 0;
+      if (p.good >= 2) p.quality = Math.min(1, p.quality * 1.25);
+      if (p.videoOff && p.good >= 4) p.videoOff = false;
+    }
+    if (p.quality !== before || p.videoOff !== beforeOff) { dirty = true; applyQuality(p); }
+  }
+  if (dirty) changed();
+}
+
+export const peerQuality = (mid) => { const p = peers.get(mid); return p ? { quality: p.quality, videoOff: p.videoOff, ...p.stats } : null; };
+
 // ----------------------------------------------------- bitrate per peer -----
 /** More people means more copies of my video leave my computer: share the budget so everyone's connection survives. */
 function tune() {
+  for (const p of peers.values()) applyQuality(p);
+}
+
+function applyQuality(p) {
   const n = Math.max(1, peers.size);
-  const camBps = Math.round(Math.max(120e3, 900e3 / Math.sqrt(n)));
-  const screenBps = Math.round(Math.max(350e3, 2500e3 / n));
-  for (const p of peers.values()) {
-    for (const [kind, bps] of [['cam', camBps], ['screenV', screenBps]]) {
-      const s = p.senders[kind];
-      if (!s?.track) continue;
-      try {
-        const params = s.getParameters();
-        if (!params.encodings?.length) params.encodings = [{}];
-        params.encodings[0].maxBitrate = bps;
-        s.setParameters(params).catch(() => {});
-      } catch { /* not negotiated yet; tuned again on the next change */ }
-    }
+  const camBps = Math.round(Math.max(60e3, (900e3 / Math.sqrt(n)) * p.quality));
+  const screenBps = Math.round(Math.max(120e3, (2500e3 / n) * p.quality));
+  const scale = p.quality < 0.25 ? 4 : p.quality < 0.5 ? 2 : p.quality < 0.8 ? 1.5 : 1;
+  for (const [kind, bps] of [['cam', camBps], ['screenV', screenBps]]) {
+    const s = p.senders[kind];
+    if (!s?.track) continue;
+    try {
+      const params = s.getParameters();
+      if (!params.encodings?.length) params.encodings = [{}];
+      const enc = params.encodings[0];
+      enc.maxBitrate = bps;
+      enc.scaleResolutionDownBy = scale;
+      enc.maxFramerate = p.quality < 0.3 ? 10 : p.quality < 0.6 ? 15 : (kind === 'cam' ? 24 : 30);
+      enc.active = !p.videoOff;
+      s.setParameters(params).catch(() => {});
+    } catch { /* not negotiated yet; tuned again on the next change */ }
+  }
+  const a = p.senders.mic;                                              // the voice always wins
+  if (a?.track) {
+    try {
+      const params = a.getParameters();
+      if (!params.encodings?.length) params.encodings = [{}];
+      params.encodings[0].priority = 'high';
+      params.encodings[0].networkPriority = 'high';
+      params.encodings[0].maxBitrate = 40000;
+      a.setParameters(params).catch(() => {});
+    } catch { /* optional */ }
   }
 }
 
@@ -497,6 +656,11 @@ export function initRtc() {
   on('room:rtc', onSignal);
   on('room:members', syncRoster);
   on('room:left', teardown);
+  setInterval(measure, 3000);
+  window.addEventListener('online', () => { if (peers.size) setTimeout(nudgeAll, 800); });
+  navigator.connection?.addEventListener?.('change', () => { if (peers.size) setTimeout(nudgeAll, 1200); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && peers.size) { audioEls.forEach(playAudio); setTimeout(nudgeAllIfBroken, 500); } });
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => emit('call:devices'));
   // the server forgets what I publish when it restarts or I reconnect: tell it again
   on('room:status', (st) => { if (st === 'live' && (C.mic || C.cam || C.screen)) announce(); });
   window.addEventListener('pagehide', () => { for (const t of [local.mic, local.cam, local.screenV, local.screenA]) t?.stop(); });

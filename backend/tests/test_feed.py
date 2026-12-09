@@ -86,7 +86,8 @@ class FeedHttpTests(unittest.TestCase):
 
     def test_routes_registered(self):
         self.assertIn("/api/feed", self.server.ROUTES)
-        self.assertIn("/api/auth/config", self.server.ROUTES)
+        self.assertNotIn("/api/auth/config", self.server.ROUTES)      # sign-in was removed
+        self.assertIn("/api/home", self.server.ROUTES)
 
     def test_feed_requires_channels(self):
         with self.assertRaises(self.server.ApiError):
@@ -96,11 +97,6 @@ class FeedHttpTests(unittest.TestCase):
         r = self.server.api_feed({"channels": f"{CH1},{CH2}"})
         self.assertEqual(r["channels"], 2)
         self.assertEqual(r["items"][0]["title"], "Hello")
-
-    def test_auth_config_shape(self):
-        r = self.server.api_auth_config({})
-        self.assertEqual(set(r), {"google_client_id", "enabled"})
-        self.assertEqual(r["enabled"], bool(r["google_client_id"]))
 
 
 if __name__ == "__main__":

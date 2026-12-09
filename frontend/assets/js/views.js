@@ -1,5 +1,5 @@
 // Page views. Each render(params, ctx) paints into #view and returns an optional cleanup function.
-import { $, h, icon, clear, fmtCount, fmtDuration, timeAgo, fmtDate, richText, chaptersFromDescription, copyText, watchUrl, debounce } from './util.js';
+import { $, h, icon, store, clear, fmtCount, fmtDuration, timeAgo, fmtDate, richText, chaptersFromDescription, copyText, watchUrl, debounce } from './util.js';
 import { S, on, emit, queue, normItem, clearHistory, clearSaved, toggleSaved, isSaved, saveSettings } from './state.js';
 import { api } from './api.js';
 import { navigate, silentReplace } from './router.js';
@@ -12,7 +12,7 @@ import {
 } from './player.js';
 import { paintPipButtons } from './mini.js';
 import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
-import { renderFeed, renderLibrary, feedPreview } from './library.js';
+import { renderTorrents } from './torrentui.js';
 
 const view = () => $('#view');
 const ids = (arr) => new Set(arr.map((i) => `${i.kind}:${i.id}`));
@@ -50,39 +50,103 @@ function pagedList({ container, fetchPage, renderItem, empty, skeleton }) {
 }
 
 // ---------------------------------------------------------------- HOME --
+// Shelves come from /api/home: the server keeps every topic warm, so a visit is never "random" or empty.
+// The last shelf the person saw is also kept in the browser and painted instantly while a fresh one loads.
 const TOPICS = [
-  ['Trending', 'trending today'], ['Music', 'new music'], ['Live', null, 'live'], ['Gaming', 'gaming'], ['News', 'news today'],
-  ['Podcasts', 'podcast full episode'], ['Programming', 'programming tutorial'], ['Science', 'science explained'],
-  ['Sports', 'sports highlights'], ['Movies', 'movie trailers'], ['Cooking', 'cooking recipes'], ['Lo-fi', 'lofi hip hop radio'],
+  ['trending', 'Trending'], ['music', 'Music'], ['live', 'Live'], ['gaming', 'Gaming'], ['news', 'News'], ['podcasts', 'Podcasts'],
+  ['programming', 'Programming'], ['science', 'Science'], ['sports', 'Sports'], ['movies', 'Movies'], ['cooking', 'Cooking'], ['lofi', 'Lo-fi'],
 ];
+const homeKey = (t) => `ytp.home.${t}`;
+const readHome = (t) => { const v = localStorage.getItem(homeKey(t)); try { return v ? JSON.parse(v) : null; } catch { return null; } };
+const saveHome = (t, items) => { try { localStorage.setItem(homeKey(t), JSON.stringify({ at: Date.now(), items: items.slice(0, 24) })); } catch { /* storage full */ } };
 
 export function renderHome() {
-  let topic = 0, cleanup = null;
+  let topic = store.get('ytp.homeTopic', 'trending');
+  if (!TOPICS.some((t) => t[0] === topic)) topic = 'trending';
+  let dead = false, run = 0, retryTimer = null;
   const chips = h('div', { class: 'chips' });
   const body = h('div');
-  const paint = () => {
-    chips.replaceChildren(...TOPICS.map((t, i) => chip(t[0], { active: i === topic, onClick: () => { topic = i; paint(); } })));
-    cleanup?.();
+
+  const paintChips = () => chips.replaceChildren(...TOPICS.map(([id, label]) => chip(label, {
+    active: id === topic, onClick: () => { topic = id; store.set('ytp.homeTopic', id); paintChips(); load(); },
+  })));
+
+  function load() {
+    const my = ++run;
+    clearTimeout(retryTimer);
     body.replaceChildren();
-    const [, q, type] = TOPICS[topic];
-    if (topic === 0) body.append(feedPreview());
-    if (topic === 0 && S.history.length) {
+    if (topic === 'trending' && S.history.length) {
       body.append(h('h2', { class: 'section-title' }, 'Continue watching'),
-        h('div', { class: 'grid' }, S.history.slice(0, 4).map((i) => videoCard(i, { showAvatar: true, inHistory: false }))),
-        h('h2', { class: 'section-title' }, 'Trending'));
+        h('div', { class: 'grid' }, S.history.slice(0, 4).map((i) => videoCard(i, { showAvatar: true, inHistory: false }))));
     }
+    const title = h('h2', { class: 'section-title' }, TOPICS.find((t) => t[0] === topic)[1]);
     const grid = h('div', { class: 'grid' });
-    body.append(grid);
-    cleanup = pagedList({
-      container: grid, skeleton: () => skeletonGrid(8),
-      fetchPage: (page) => api('/api/search', { q: q || 'live now', type: type || 'video', page, size: 24, sort: type === 'live' ? 'popular' : '' }),
-      renderItem: (i) => videoCard(normItem(i)),
-      empty: () => emptyState('film', 'Nothing here', 'Try another topic or search for something.'),
+    const status = h('div', { class: 'list-status' });
+    body.append(title, grid, status);
+    const seen = new Set();
+    const addItems = (items) => items.forEach((i) => {
+      const it = normItem(i);
+      if (!it || it.kind !== 'video' || seen.has(it.id)) return;
+      seen.add(it.id); grid.append(videoCard(it));
     });
-  };
-  paint();
+
+    const cached = readHome(topic);
+    if (cached?.items?.length) addItems(cached.items); else status.replaceChildren(skeletonGrid(8));
+
+    let page = 1, done = false, busy = false;
+    const sent = sentinel(() => more());
+    status.after(sent);
+    const finishWith = (fn) => { sent.stop(); fn(); };
+
+    async function first(attempt = 0) {
+      try {
+        const r = await api('/api/home', { topic, page: 1, size: 24 }, { timeout: 25000 });
+        if (dead || my !== run) return;
+        const fresh = (r.items || []).map(normItem).filter((i) => i && i.kind === 'video');
+        if (fresh.length) {
+          // replace the cached shelf with the fresh one without flashing: only swap when something differs
+          const same = fresh.length === seen.size && fresh.every((i) => seen.has(i.id));
+          if (!same) { grid.replaceChildren(); seen.clear(); addItems(fresh); }
+          saveHome(topic, fresh);
+          status.replaceChildren();
+          done = !r.has_more;
+          if (done) finishWith(() => {});
+        } else if (!seen.size) throw new Error('empty');
+        else status.replaceChildren();
+      } catch (err) {
+        if (dead || my !== run) return;
+        if (seen.size) { status.replaceChildren(); return; }            // keep showing the saved shelf
+        if (attempt < 4) {                                             // cold server: quietly try again
+          status.replaceChildren(skeletonGrid(8));
+          retryTimer = setTimeout(() => first(attempt + 1), 2500 + attempt * 2000);
+          return;
+        }
+        finishWith(() => status.replaceChildren(errorBox(err, { retry: () => { status.replaceChildren(skeletonGrid(8)); first(0); } })));
+      }
+    }
+    async function more() {
+      if (busy || done || dead || my !== run || !seen.size || page === 0) return;
+      busy = true;
+      try {
+        const r = await api('/api/home', { topic, page: page + 1, size: 24 }, { timeout: 25000 });
+        if (dead || my !== run) return;
+        const before = seen.size;
+        addItems(r.items || []);
+        page++;
+        done = !r.has_more || seen.size === before;
+        if (done) sent.stop();
+      } catch { /* the next scroll tries again */ } finally { busy = false; }
+    }
+    first();
+    const prevCleanup = cleanups.pop();
+    prevCleanup?.();
+    cleanups.push(() => sent.stop());
+  }
+  const cleanups = [];
+  paintChips();
   mount(chips, body);
-  return () => cleanup?.();
+  load();
+  return () => { dead = true; clearTimeout(retryTimer); cleanups.forEach((f) => f()); };
 }
 
 // ------------------------------------------------------------- RESULTS --
@@ -172,10 +236,19 @@ export function renderWatch({ params }) {
       h('div', { class: 'watch-channel' }, avatar(cur.channel, null, 40), h('div', { class: 'watch-channel-text' }, h('strong', null, cur.channel || ''))),
       h('div', { class: 'skeleton-block' }, h('div', { class: 'sk-line' }), h('div', { class: 'sk-line short' })));
     let data = null;
-    try { data = await api('/api/video', { id: vid }, { timeout: 45000 }); }
-    catch (err) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3 && !data; attempt++) {
+      try { data = await api('/api/video', { id: vid }, { timeout: 45000 }); }
+      catch (err) {
+        lastErr = err;
+        if (dead || shownId !== vid) return;
+        if (err.code === 'video_unavailable' || err.code === 'private' || err.status === 404) break;
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+      }
+    }
+    if (!data) {
       if (dead || shownId !== vid) return;
-      info.replaceChildren(...baseInfo(cur, null), errorBox(err, { id: vid, retry: () => { shownId = null; paintInfo(vid); } }));
+      info.replaceChildren(...baseInfo(cur, null), errorBox(lastErr, { id: vid, retry: () => { shownId = null; paintInfo(vid); } }));
       return;
     }
     if (dead || shownId !== vid) return;
@@ -188,6 +261,23 @@ export function renderWatch({ params }) {
     }
     info.replaceChildren(...baseInfo({ ...cur, ...data }, data));
     paintComments(vid, data);
+    // a partial record (the quick page reader answered first) is topped up in the background: description, counts, chapters
+    if (data.partial || (!data.description && data.source !== 'ytdlp')) upgradeInfo(vid, cur);
+  }
+
+  /** Ask again (the full extractor may have finished by now) and repaint the description if it improved. */
+  async function upgradeInfo(vid, cur, tries = 0) {
+    if (tries >= 3) return;
+    await new Promise((r) => setTimeout(r, 4000 + tries * 5000));
+    if (dead || shownId !== vid) return;
+    try {
+      const full = await api('/api/video', { id: vid, fresh: tries === 0 ? '' : 1 }, { timeout: 45000, wait: false });
+      if (dead || shownId !== vid) return;
+      if (full.partial && !full.description) return upgradeInfo(vid, cur, tries + 1);
+      const comments = info.querySelector('.comments');
+      info.replaceChildren(...baseInfo({ ...cur, ...full }, full));
+      if (comments) info.append(comments); else paintComments(vid, full);
+    } catch { upgradeInfo(vid, cur, tries + 1); }
   }
 
   function baseInfo(v, data) {
@@ -215,7 +305,9 @@ export function renderWatch({ params }) {
     const box = h('div', { class: 'desc-box collapsed' },
       h('div', { class: 'desc-stats' }, stats.join(' • ')),
       chapters.length > 1 && h('div', { class: 'chapters' }, chapters.map((c) => h('button', { class: 'chapter', onClick: () => seekTo(c.start) }, h('span', { class: 'ts' }, fmtDuration(c.start)), c.title))),
-      desc ? h('div', { class: 'desc-text' }, richText(desc, { onLink: (t) => seekTo(t) })) : h('div', { class: 'muted' }, data ? 'No description.' : ''),
+      desc ? h('div', { class: 'desc-text' }, richText(desc, { onLink: (t) => seekTo(t) })) : data && !data.partial && data.source === 'ytdlp' ? h('div', { class: 'muted' }, 'No description.')
+        : data ? h('div', { class: 'muted' }, 'Description not available yet. ', h('button', { class: 'link-btn', onClick: () => { shownId = null; paintInfo(v.id); } }, 'Retry'))
+          : '',
       v.tags?.length > 0 && h('div', { class: 'tags' }, v.tags.slice(0, 8).map((t) => h('a', { href: href(routes.results(t)) }, `#${t.replace(/\s+/g, '')}`))),
       desc.length > 200 && h('button', { class: 'link-btn', onClick: (e) => { const c = box.classList.toggle('collapsed'); e.currentTarget.textContent = c ? 'Show more' : 'Show less'; } }, 'Show more'));
     const speed = h('label', { class: 'select inline' }, 'Speed ',
@@ -227,23 +319,45 @@ export function renderWatch({ params }) {
 
   function paintComments(vid, data) {
     if (data?.comment_count === 0) return;
-    const wrap = h('section', { class: 'comments' }, h('h2', null, data?.comment_count ? `${data.comment_count.toLocaleString()} Comments` : 'Comments'));
+    let sort = 'top';
+    const title = h('h2', null, data?.comment_count ? `${data.comment_count.toLocaleString()} Comments` : 'Comments');
+    const sortBtn = h('button', { class: 'link-btn', onClick: () => { sort = sort === 'top' ? 'new' : 'top'; sortBtn.textContent = sort === 'top' ? 'Sort: Top' : 'Sort: Newest'; load(0); } }, 'Sort: Top');
+    const wrap = h('section', { class: 'comments' }, h('div', { class: 'comments-head' }, title, sortBtn));
     const body = h('div', { class: 'comment-list' });
-    const btn = h('button', { class: 'btn', onClick: async () => {
-      btn.disabled = true; btn.textContent = 'Loading comments…';
-      try {
-        const r = await api('/api/comments', { id: vid, limit: 30 }, { timeout: 90000 });
-        btn.remove();
-        if (!r.items.length) body.append(h('p', { class: 'muted' }, 'No comments to show.'));
-        r.items.forEach((c) => body.append(h('div', { class: 'comment' }, avatar(c.author, c.author_thumbnail, 36),
-          h('div', null,
-            h('div', { class: 'comment-head' }, c.is_pinned && icon('bookmarkFill', 12), h('strong', null, c.author), c.timestamp && h('span', { class: 'muted' }, timeAgo(c.timestamp))),
-            h('div', { class: 'comment-text' }, richText(c.text, { onLink: (t) => seekTo(t) })),
-            c.like_count ? h('div', { class: 'muted' }, `👍 ${fmtCount(c.like_count)}`) : null))));
-      } catch { btn.disabled = false; btn.textContent = "Couldn't load comments — retry"; }
-    } }, 'Show comments');
-    wrap.append(btn, body);
+    const status = h('div', { class: 'list-status' });
+    wrap.append(body, status);
     info.append(wrap);
+    let seq = 0;
+    const renderOne = (c) => h('div', { class: 'comment' }, avatar(c.author, c.author_thumbnail, 36),
+      h('div', null,
+        h('div', { class: 'comment-head' }, c.is_pinned && icon('bookmarkFill', 12), h('strong', null, c.author), c.timestamp && h('span', { class: 'muted' }, timeAgo(c.timestamp))),
+        h('div', { class: 'comment-text' }, richText(c.text, { onLink: (t) => seekTo(t) })),
+        c.like_count ? h('div', { class: 'muted' }, `👍 ${fmtCount(c.like_count)}`) : null));
+    async function load(attempt) {
+      const mine = ++seq;
+      if (attempt === 0) body.replaceChildren();
+      status.replaceChildren(h('span', { class: 'muted' }, attempt ? `Loading comments… (try ${attempt + 1})` : 'Loading comments…'));
+      try {
+        const r = await api('/api/comments', { id: vid, limit: 40, sort }, { timeout: 60000 });
+        if (dead || shownId !== vid || mine !== seq) return;
+        body.replaceChildren(...(r.items || []).map(renderOne));
+        if (r.count && !data?.comment_count) title.textContent = `${r.count.toLocaleString()} Comments`;
+        if (!r.items?.length) {
+          // YouTube sometimes answers an empty page the first time: look again before concluding there are none
+          if (attempt < 2) { setTimeout(() => { if (!dead && mine === seq) load(attempt + 1); }, 2500); return; }
+          status.replaceChildren(h('span', { class: 'muted' }, 'No comments to show. '), h('button', { class: 'link-btn', onClick: () => load(0) }, 'Retry'));
+        } else status.replaceChildren();
+      } catch (err) {
+        if (dead || shownId !== vid || mine !== seq) return;
+        if (attempt < 2 && err.code !== 'comments_disabled') { setTimeout(() => { if (!dead && mine === seq) load(attempt + 1); }, 2000 + attempt * 2500); return; }
+        status.replaceChildren(h('span', { class: 'muted' }, err.code === 'comments_disabled' ? 'Comments are turned off for this video.' : "Couldn't load comments. "),
+          err.code === 'comments_disabled' ? '' : h('button', { class: 'link-btn', onClick: () => load(0) }, 'Retry'));
+      }
+    }
+    // load as soon as the section nears the screen (the first paint of the page never waits on it)
+    const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { io.disconnect(); load(0); } }, { rootMargin: '800px' });
+    io.observe(wrap);
+    offs.push(() => io.disconnect());
   }
 
   // ---- side column: playlist panel, queue, related
@@ -290,6 +404,7 @@ export function renderWatch({ params }) {
   offs.push(on('pip', (popped) => slot.classList.toggle('pip', !!popped)));
   offs.push(on('current', (cur) => {
     if (dead || !cur?.id) return;
+    if (cur.kind === 'torrent' && cur.torrent) { navigate(href(routes.torrents('watch', cur.torrent.hash, cur.torrent.file)), { replace: true }); return; }   // the room moved on to a torrent
     if (cur.id !== id) {                                  // auto-advanced to another track: keep URL + details in sync
       id = cur.id;
       silentReplace(routes.watch({ id, list: S.ctx && !S.ctx.native ? S.ctx.id : null, index: S.ctx && S.ctx.index >= 0 ? S.ctx.index + 1 : null }));
@@ -442,5 +557,5 @@ export function renderSaved() {
 
 export const VIEWS = {
   home: renderHome, results: renderResults, watch: renderWatch, link: renderLink,
-  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, feed: renderFeed, library: renderLibrary,
+  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents,
 };

@@ -194,7 +194,11 @@ class RoomLogicTests(unittest.TestCase):
         self.assertEqual([i["title"] for i in room.queue], ["B", "N", "A"])
         self.ev(code, ms[0][0], "queue_take", qid=qid)
         self.ev(code, ms[1][0], "queue_take", qid=qid)                 # second taker: harmless no-op
-        self.assertEqual([i["title"] for i in room.queue], ["N", "A"])
+        # playing an item never removes it: it stays in the queue, marked as played
+        self.assertEqual([i["title"] for i in room.queue], ["B", "N", "A"])
+        self.assertEqual([bool(i.get("played")) for i in room.queue], [True, False, False])
+        self.ev(code, ms[0][0], "queue_unplay")                         # loop: everything is upcoming again
+        self.assertFalse(any(i.get("played") for i in room.queue))
         self.ev(code, ms[0][0], "queue_clear")
         self.assertEqual(room.queue, [])
 

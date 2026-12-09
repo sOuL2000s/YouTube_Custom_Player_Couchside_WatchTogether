@@ -3,9 +3,10 @@ import { $, h, icon, setIcon, clear, fmtDuration, thumbFor, clamp, hueOf } from 
 import { R, roomActive } from './room.js';
 import { S, on, emit, queue, saveSettings } from './state.js';
 import {
-  togglePlay, playNext, playPrev, seekTo, setVolume, toggleMute, toggleFullscreen, playQueueAt, playCtxAt, openWatchPage, PLAYING, BUFFERING,
+  togglePlay, playNext, playPrev, seekTo, setVolume, toggleMute, toggleFullscreen, playQueueAt, playCtxAt, openWatchPage, setCtx, PLAYING, BUFFERING,
 } from './player.js';
 import { videoRow } from './ui.js';
+import { toast } from './toast.js';
 
 const q = (s) => $(s);
 
@@ -27,9 +28,35 @@ export function initControls() {
   q('#btnNow').addEventListener('click', openWatchPage);
 
   vol.addEventListener('input', () => setVolume(+vol.value));
+  // Seek bar. While the thumb is held (or a key nudged it) the bar shows the TARGET; after the jump it keeps
+  // showing the target until the player has actually arrived (or 3 s passed), so it never snaps back to the old time.
   let dragging = false;
-  seek.addEventListener('input', () => { dragging = true; q('#tCur').textContent = fmtDuration((+seek.value / 1000) * (S.ui.dur || 0)); });
-  seek.addEventListener('change', () => { seekTo((+seek.value / 1000) * (S.ui.dur || 0)); dragging = false; });
+  let hold = null;                                  // { t, until }
+  let keyTimer = null;
+  const target = () => (+seek.value / 1000) * (S.ui.dur || 0);
+  const finishSeek = () => {
+    clearTimeout(keyTimer);
+    if (!dragging) return;
+    dragging = false;
+    if (!(S.ui.dur > 0)) return;                    // unknown length: a seek would rewind to 0
+    const t = target();
+    hold = { t, until: Date.now() + 3000 };
+    seekTo(t);
+  };
+  seek.addEventListener('pointerdown', () => { dragging = true; });
+  window.addEventListener('pointerup', finishSeek);
+  window.addEventListener('pointercancel', finishSeek);
+  seek.addEventListener('blur', finishSeek);
+  seek.addEventListener('input', () => {
+    if (!dragging) { dragging = true; clearTimeout(keyTimer); keyTimer = setTimeout(finishSeek, 350); }   // keyboard / assistive input
+    else if (keyTimer) { clearTimeout(keyTimer); keyTimer = setTimeout(() => { if (!pointerDown) finishSeek(); }, 350); }
+    q('#tCur').textContent = fmtDuration(target());
+    seek.style.setProperty('--p', `${seek.value / 10}%`);
+  });
+  let pointerDown = false;
+  seek.addEventListener('pointerdown', () => { pointerDown = true; clearTimeout(keyTimer); });
+  window.addEventListener('pointerup', () => { pointerDown = false; });
+  seek.addEventListener('change', finishSeek);
 
   const paintToggles = () => {
     q('#btnShuffle').classList.toggle('on', S.settings.shuffle);
@@ -52,9 +79,11 @@ export function initControls() {
     const playing = state === PLAYING || state === BUFFERING;
     setIcon(q('#btnPlay'), playing ? 'pause' : 'play', 24);
     q('#btnPlay').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    if (hold && (Math.abs(time - hold.t) < 2 || Date.now() > hold.until)) hold = null;
     if (!dragging) {
-      seek.value = dur > 0 && !live ? Math.round((time / dur) * 1000) : 0;
-      q('#tCur').textContent = fmtDuration(time);
+      const shown = hold ? hold.t : time;
+      seek.value = dur > 0 && !live ? Math.min(1000, Math.round((shown / dur) * 1000)) : 0;
+      q('#tCur').textContent = fmtDuration(shown);
       seek.style.setProperty('--p', `${seek.value / 10}%`);
     }
     q('#tDur').textContent = live ? 'LIVE' : fmtDuration(dur);
@@ -68,7 +97,7 @@ export function initControls() {
     q('#nowTitle').textContent = c?.title || (c?.id ? 'Loading…' : 'Nothing playing');
     q('#nowSub').textContent = c?.channel || '';
     const img = q('#nowThumb');
-    if (c?.id) { img.src = c.thumbnail || thumbFor(c.id); img.hidden = false; } else img.hidden = true;
+    if (c?.id && c.kind !== 'torrent') { img.src = c.thumbnail || thumbFor(c.id); img.hidden = false; } else img.hidden = true;
     document.title = c?.title ? `${c.title} – Couchside` : 'Couchside';
   };
   on('current', paintNow);
@@ -77,7 +106,7 @@ export function initControls() {
   // ---- queue drawer
   const drawer = q('#queueDrawer');
   q('#queueClose').addEventListener('click', () => toggleQueue(false));
-  q('#queueClear').addEventListener('click', () => queue.clear());
+  q('#queueClear').addEventListener('click', clearEverything);
   on('queue', () => { paintQueueBadge(); if (!drawer.hidden) paintQueue(); });
   on('room:members', () => { if (!drawer.hidden && roomActive()) paintQueue(); });   // somebody renamed or left
   on('ctx', () => { if (!drawer.hidden) paintQueue(); });
@@ -86,10 +115,21 @@ export function initControls() {
   paintQueueBadge();
 }
 
+/** Clear empties the whole drawer: the queue (played and upcoming) and the playlist list. The video keeps playing; Undo brings it all back. */
+function clearEverything() {
+  const oldQueue = S.queue.slice();
+  const oldCtx = S.ctx;
+  if (!oldQueue.length && !(oldCtx && (oldCtx.items.length || oldCtx.native))) { toast('The queue is already empty.', { timeout: 1500 }); return; }
+  queue.clear();
+  if (S.ctx && !S.ctx.native) setCtx(null);
+  toast('Queue cleared', { timeout: 6000, action: { label: 'Undo', onClick: () => { if (oldQueue.length) queue.restore(oldQueue); if (oldCtx && !oldCtx.native) setCtx(oldCtx); } } });
+}
+
 function paintQueueBadge() {
   const b = $('#queueBadge');
-  b.textContent = S.queue.length;
-  b.hidden = !S.queue.length;
+  const n = queue.upcoming().length;
+  b.textContent = n;
+  b.hidden = !n;
 }
 
 export function toggleQueue(force) {
@@ -115,20 +155,29 @@ function addedBy(it) {
 function paintQueue() {
   const body = $('#queueBody');
   clear(body);
+  const playedN = S.queue.filter((x) => x.played).length;
   if (!S.queue.length) {
-    body.append(h('p', { class: 'muted pad' }, 'The queue is empty. Use "Add to queue" on any video. Queued videos play before the rest of the playlist.'));
+    body.append(h('p', { class: 'muted pad' }, 'The queue is empty. Use "Add to queue" on any video. Queued videos play before the rest of the playlist, and stay in the list after they have played.'));
   } else {
+    if (playedN) {
+      body.append(h('div', { class: 'queue-tools' },
+        h('span', { class: 'muted' }, `${S.queue.length - playedN} up next · ${playedN} played`),
+        h('button', { class: 'link-btn', onClick: () => queue.unplay() }, 'Queue played again'),
+        h('button', { class: 'link-btn', onClick: () => queue.removePlayed() }, 'Remove played')));
+    }
     let dragFrom = null;
     const list = h('div', { class: 'rows' });
     S.queue.forEach((it, i) => {
       const row = videoRow(it, {
-        compact: true,
+        compact: true, active: it.qid === S.queueCur && S.current?.id === it.id,
         actions: h('div', { class: 'row-btns' },
           h('button', { class: 'icon-btn', 'aria-label': 'Play now', title: 'Play now', onClick: () => playQueueAt(i) }, icon('play', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Move up', title: 'Move up', disabled: i === 0, onClick: () => queue.move(i, i - 1) }, icon('arrowUp', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Move down', title: 'Move down', disabled: i === S.queue.length - 1, onClick: () => queue.move(i, i + 1) }, icon('arrowDown', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Remove', title: 'Remove', onClick: () => queue.removeAt(i) }, icon('x', 18))),
       });
+      if (it.played) row.classList.add('queue-played');
+      if (it.qid === S.queueCur && S.current?.id === it.id) row.classList.add('queue-now');
       const who = addedBy(it);
       if (who) row.querySelector('.row-text')?.append(who);
       row.draggable = true;

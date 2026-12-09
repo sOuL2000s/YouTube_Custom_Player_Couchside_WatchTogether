@@ -10,10 +10,12 @@ let current = { name: 'home', params: {}, path: '/', segs: [] };
 export function parseHash(hash = location.hash) {
   let raw = String(hash || '').replace(/^#/, '');
   if (!raw.startsWith('/')) raw = `/${raw}`;
-  const [pathname, query = ''] = raw.split('?');
+  const qi = raw.indexOf('?');                                  // only the FIRST ? starts the query (a magnet link carries its own)
+  const pathname = qi < 0 ? raw : raw.slice(0, qi);
+  const query = qi < 0 ? '' : raw.slice(qi + 1);
   const segs = pathname.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const params = Object.fromEntries(new URLSearchParams(query));
-  const known = ['results', 'watch', 'link', 'playlist', 'channel', 'history', 'saved', 'room', 'feed', 'library'];
+  const known = ['results', 'watch', 'link', 'playlist', 'channel', 'history', 'saved', 'room', 'torrents'];
   const name = segs.length === 0 ? 'home' : known.includes(segs[0]) ? segs[0] : 'home';
   return { name, params, segs, path: raw };
 }

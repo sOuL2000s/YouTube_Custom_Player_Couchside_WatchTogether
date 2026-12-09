@@ -1,6 +1,6 @@
 # Couchside — watch, talk and sketch together
 
-**Couchside** is a YouTube-style player built for watching *with* people. It plays **any** YouTube content through the official embedded player (search, playlists, mixes, channels, queue, autoplay, miniplayer) and adds a room where friends watch in perfect sync and also **talk with their voice, turn on their cameras, share their screens, react with emoji and draw together on a shared whiteboard**. No accounts, no limits, nothing to install.
+**Couchside** is a YouTube-style player built for watching *with* people. It plays **any** YouTube content through the official embedded player (search, playlists, mixes, channels, queue, autoplay, miniplayer) and adds a room where friends watch in perfect sync and also **talk with their voice, turn on their cameras, share their screens, react with emoji and draw together on a shared whiteboard**. No accounts, no sign-in, no limits, nothing to install. A **Torrents** mode adds search, streaming and downloading of torrents (see below).
 
 A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the frontend is dependency-free ES modules.
 
@@ -16,7 +16,7 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - Queue with drag-and-drop, play next, saved videos, watch history
 - Persistent player: keeps playing while you browse (floating miniplayer), Media Session / media keys
 - **Miniplayer button + `i` shortcut** (like YouTube's): pop the video out into a draggable floating player from the watch page, snap it to any corner, and expand it back with one click or `i` again
-- **Sign in with Google** (optional): your subscriptions feed, liked videos, playlists and subscriptions
+- **Torrent mode**: search torrent sites, open magnet links / `.torrent` files, stream or download, watch alone or together
 - **Phone friendly**: bottom-sheet panels (tap outside, swipe down, X or Escape to close), no sideways scrolling
 - **Watch Together**: create or join a room and watch the same video in sync — play, pause, seek, speed, video changes, a shared queue, chat, host controls (lock/unlock, hand over host); the queue shows who added each video. No accounts, no limits on rooms or people
 - **Voice, camera and screen sharing** in every room (peer-to-peer WebRTC), with speaking indicators, device pickers and a full-size view of anybody's shared screen
@@ -64,20 +64,25 @@ Press **b** or the pencil button. Everyone in the room draws on the same 16:9 sh
 
 > **About picture-in-picture:** YouTube's embedded player lives in a cross-origin iframe, so browsers do not allow a true OS-level PiP window for it. The miniplayer is an in-page floating player that keeps playing while you browse the app.
 
-## Sign in with Google (your own feed)
-The **Sign in** button (top right) connects a Google account and unlocks **Subscriptions** (newest uploads from your channels, also shown on Home), **Liked videos**, **Your playlists** (private ones too, with Play all / Shuffle / Add to queue) and your **subscription list**.
+## Torrent mode (stream or download, alone or together)
+Switch the **YouTube / Torrents** toggle in the header. Torrent mode lets you:
+- **Search torrent sites** (The Pirate Bay via its JSON API, YTS, Nyaa, 1337x, Internet Archive). Results from every source are merged; sources that are down or blocked are skipped and shown as such.
+- **Open a magnet link, a `.torrent` file or a `.torrent` URL** (paste or drop it on *Open magnet / file*), see the files inside, and choose **Play** (live streaming while it downloads, sequential pieces, seeking works) or **Download** (a normal file from the server).
+- **Watch together**: a torrent is just another item in a room — same sync, queue, chat, calls and miniplayer as YouTube videos. Everybody streams from the server, not from each other.
+- Subtitles (`.srt`/`.vtt` found in the torrent), a *compatibility mode* (server re-muxes/transcodes with ffmpeg for formats browsers cannot play, e.g. HEVC/AC3), and a **Transfers** page.
 
-- Read-only: only the `youtube.readonly` and basic profile scopes are requested, so Couchside can never change anything in your account. The Google token (valid one hour) goes straight to your browser tab and is kept in `sessionStorage`; nothing is stored on the server, and **Sign out** revokes it. When it ends you get a one-click *Reconnect*.
-- Playback itself needs no sign-in. Everything else keeps working signed out.
-- **What YouTube does not offer any third-party app:** the personalised "Home" recommendations, watch history and Watch later. The feed is therefore built from your subscriptions (via each channel's public RSS feed through `/api/feed`, so it uses almost no API quota).
+Requirements: `pip install libtorrent` and, for compatibility mode, `ffmpeg` on the server. Without libtorrent the rest of the site works and torrent mode explains what is missing. Torrents are downloaded **to the server**, so use a host with disk and bandwidth (Render's free tier has an ephemeral disk and is not suited to big files). You are responsible for what you download; only open content you have the right to use.
 
-**One-time setup by whoever hosts the site (free, ~5 minutes).** If you change the site's address (for example after renaming the Render service), add the new address under *Authorized JavaScript origins* too:
-1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials) → create a project → enable **YouTube Data API v3**.
-2. Configure the OAuth consent screen and add the scope `youtube.readonly`.
-3. Create credentials → **OAuth client ID → Web application**, and add your site's address (e.g. `https://your-site.example`, and `http://localhost:8000` for local use) under *Authorized JavaScript origins*.
-4. Set the environment variable `GOOGLE_CLIENT_ID` on the backend (or put `<meta name="google-client-id" content="…">` in `index.html`). A client ID is public, not a secret. Without it, the Sign in button opens a dialog that explains these steps and lets you paste an ID for your own browser.
-
-Google keeps new apps in *Testing* mode (up to 100 listed test users) until you submit the app for verification, which is free and needed only if you want anyone to be able to sign in.
+| Variable | Purpose |
+|---|---|
+| `TORRENT_ENGINE=off` | Disable torrent mode entirely |
+| `TORRENT_DIR` | Where data is stored (default: a temp folder) |
+| `TORRENT_MAX_ACTIVE` | Torrents running at once |
+| `TORRENT_MAX_GB` | Total disk budget; oldest idle torrents are evicted |
+| `TORRENT_IDLE_HOURS` | Remove torrents nobody has touched for this long |
+| `TORRENT_DOWN_KBPS` / `TORRENT_UP_KBPS` | Rate limits (0 = unlimited) |
+| `TORRENT_KEY` | If set, torrent API calls need this key (use on public hosts) |
+| `TORRENT_MIRRORS` | Override site mirrors, e.g. `1337x=https://a.example,https://b.example;tpb=https://apibay.org` |
 
 ## Run locally
 ```bash
@@ -94,7 +99,7 @@ Open http://localhost:8000. Set `PORT` to change the port.
 | `YT_PROXY` | Proxy URL for yt-dlp requests |
 | `YT_MAX_CONCURRENCY` | Parallel yt-dlp jobs (default 3) |
 | `YT_DEBUG` | Verbose server logging |
-| `GOOGLE_CLIENT_ID` | OAuth *Web application* client id; turns on Sign in with Google (see above) |
+| `YT_HOME_WARM` | Set to `0` to skip pre-warming the home-page shelves at startup |
 | `STUN_URLS` | Comma-separated STUN servers for calls (default: two public Google STUN servers) |
 | `TURN_URLS` | Comma-separated TURN relay URLs, e.g. `turn:turn.example.com:3478,turns:turn.example.com:5349` (optional, see below) |
 | `TURN_SECRET` | Shared secret of a coturn server using `use-auth-secret`; the backend hands out short-lived credentials (recommended) |
@@ -116,7 +121,9 @@ Voice/video normally flows directly between browsers. On some networks (corporat
 ## API
 `/api/ping` `/api/health` `/api/search` `/api/suggest` `/api/video` `/api/playlist` `/api/channel` `/api/related` `/api/comments` `/api/resolve` `/api/oembed`
 
-Account: `GET /api/auth/config` `GET /api/feed?channels=UC…,UC…` (public channel RSS, merged newest first).
+Home: `GET /api/home?topic=…` (warm shelves). `GET /api/feed?channels=UC…` (public channel RSS, merged newest first).
+
+Torrents: `/api/torrent/status` `search` `resolve` `add` `info` `want` `list` `remove`, and `stream` / `download` / `subtitle` / `compat` for the files.
 
 Watch Together: `GET /api/room/info` `GET /api/room/time` `GET /api/room/ice` `GET /api/room/stream` (SSE) and `POST /api/room/create` `/join` `/event` `/leave`.
 Room events (`POST /api/room/event`): `play` `pause` `seek` `rate` `load` `ended`, queue operations, `chat` `rename` `host` `lock` and, for calls and the board, `media` (who has mic / camera / screen on), `rtc` (offer / answer / ICE relayed to one member), `react` and `draw` (`begin` `pts` `end` `add` `remove` `clear` `cursor`).
@@ -126,15 +133,18 @@ Room events (`POST /api/room/event`): `play` `pause` `seek` `rate` `load` `ended
 python -I -m unittest discover -s backend/tests      # backend (uses a fake yt-dlp, no network)
 python backend/tests/dev_mock_server.py 8765          # run the real server against fake data
 python e2e/run_e2e.py                                 # browser end-to-end suite (Playwright + Chrome, stubbed YouTube API)
+python e2e/run_torrent_e2e.py                         # torrent mode (needs libtorrent + ffmpeg; uses a local test swarm and a fake search index)
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
 ```
 The first e2e suite drives several browsers through a miniplayer and a multi-person room (sync, queue, lock, host handover, reload, server restart, mobile). The second one runs real WebRTC calls between browsers: two-way voice, camera on/off and renegotiation, screen share, reactions, settings, a reload mid-call, late joiners, every whiteboard tool, undo/redo, clear, PNG export, and a phone layout.
 `backend/tests/parse_cases.json` is shared by the Python and JavaScript URL parsers to keep them in sync.
 
 ## Branding
-The name appears in `frontend/index.html` (title, meta tags, header logo), `frontend/favicon.svg`, and the page titles set in `main.js`, `views.js`, `controls.js` and `library.js`. The accent colour is `--accent` in `frontend/assets/style.css`. Storage keys keep their old `ytp.*` prefix on purpose, so people's saved videos, history and settings survive the rename.
+The name appears in `frontend/index.html` (title, meta tags, header logo), `frontend/favicon.svg`, and the page titles set in `main.js`, `views.js`, and `controls.js`. The accent colour is `--accent` in `frontend/assets/style.css`. Storage keys keep their old `ytp.*` prefix on purpose, so people's saved videos, history and settings survive the rename.
 
 ## Known limits
+- Calls need a TURN relay to be reliable on strict NATs / corporate firewalls (see above); the app retries, restarts ICE and adapts bitrate on bad links, but no software can relay media without one.
+- Torrent-site scraping depends on those sites being reachable from your server and on their markup; use `TORRENT_MIRRORS` when one is blocked.
 - Calls are a peer-to-peer mesh (see above): great for friends, not for webinars. For a very large audience, only a few people should turn on cameras or share a screen.
 - Rooms, chat and the whiteboard live in server memory: a restart is survived while someone stays connected, but a room with nobody in it is gone.
 - The embedded YouTube player cannot be captured or shared as a stream (YouTube forbids it); everybody plays the video themselves, in sync, which is also what keeps quality high.

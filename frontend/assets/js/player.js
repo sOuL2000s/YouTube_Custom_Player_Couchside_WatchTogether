@@ -1,16 +1,23 @@
 // The playback engine: wraps the YouTube IFrame player and owns "what plays next".
 import { $, h, icon, clear, clamp, watchUrl, thumbFor, uid } from './util.js';
-import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta } from './state.js';
+import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent } from './state.js';
 import { api, getMeta } from './api.js';
+import { createH5 } from './h5.js';
+import * as tapi from './tapi.js';
 import { toast } from './toast.js';
 import { navigate } from './router.js';
 import { href, routes } from './parse.js';
 
 const ENDED = 0, PLAYING = 1, PAUSED = 2, BUFFERING = 3, CUED = 5;
 
-let yt = null;
-let ready = false;
+let yt = null;                 // the ACTIVE engine: the YouTube IFrame player or the HTML5 adapter (same API)
+let ytPlayer = null;           // the IFrame player itself
+let ytReady = false;
+let h5 = null;                 // HTML5 <video> adapter, used for torrents
+let ready = false;             // is the active engine usable?
 let pendingLoad = null;
+let tLoad = 0;                 // counter that invalidates a torrent load that has been superseded
+let tCtl = null;               // { id, file, info, timer } of the torrent that is loaded now
 let els = {};
 let stallTimer = null;
 let skipTimer = null;
@@ -21,6 +28,22 @@ const unplayable = new Set();          // ids that errored this session, skipped
 
 export const isReady = () => ready;
 export const getYT = () => yt;
+export const isH5 = () => yt === h5 && !!h5;
+export const getTorrentCtl = () => tCtl;
+
+/** Switch the active engine. Only one of them is ever shown and playing. */
+function useEngine(kind) {
+  const shell = els.shell;
+  if (kind === 'h5') {
+    if (yt === ytPlayer && ytReady) { try { ytPlayer.pauseVideo(); } catch { /* ignore */ } }
+    yt = h5; ready = true;
+  } else {
+    if (h5 && yt === h5) { try { h5.unload(); } catch { /* ignore */ } }
+    stopTorrentWatch();
+    yt = ytPlayer; ready = ytReady;
+  }
+  if (shell) shell.dataset.engine = kind;
+}
 
 /**
  * Watch Together plugs in here (see room.js) so that this file stays free of networking code.
@@ -44,7 +67,14 @@ function loadYouTubeApi() {
 }
 
 export function initPlayer() {
-  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay') };
+  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay'), video: $('#h5Video') };
+  if (els.video) {
+    h5 = createH5(els.video, {
+      onState: onStateChange,
+      onRate: (e) => { saveSettings({ rate: e.data }); emit('player:rate', e.data); },
+      onError: onH5Error,
+    });
+  }
   loadYouTubeApi().then(createPlayer).catch(() => {
     showOverlay({
       icon: 'alert', title: "The YouTube player couldn't load",
@@ -78,30 +108,32 @@ function createPlayer() {
     hl: (navigator.language || 'en').split('-')[0],
   };
   if (location.protocol.startsWith('http')) playerVars.origin = location.origin;   // required for reliable embeds
-  yt = new window.YT.Player('ytHost', {
+  ytPlayer = new window.YT.Player('ytHost', {
     width: '100%', height: '100%', playerVars,
-    events: { onReady, onStateChange, onError, onPlaybackRateChange: (e) => { saveSettings({ rate: e.data }); emit('player:rate', e.data); } },
+    events: { onReady, onStateChange: onYtState, onError: (e) => { if (yt === ytPlayer) onError(e); }, onPlaybackRateChange: (e) => { if (yt !== ytPlayer) return; saveSettings({ rate: e.data }); emit('player:rate', e.data); } },
   });
 }
 
 function onReady() {
-  ready = true;
+  ytReady = true;
+  if (yt !== h5) { yt = ytPlayer; ready = true; }
   S.ui.playerReady = true;
   try {
-    yt.setVolume(S.settings.volume);
-    if (S.settings.muted) yt.mute();
+    ytPlayer.setVolume(S.settings.volume);
+    if (S.settings.muted) ytPlayer.mute();
   } catch { /* ignore */ }
   if (pendingLoad) {
     const p = pendingLoad;
     pendingLoad = null;
     p();
-  } else if (S.current?.restored) {
-    try { yt.cueVideoById({ videoId: S.current.id, startSeconds: S.current.start || 0 }); } catch { /* ignore */ }
+  } else if (S.current?.restored && !isTorrent(S.current)) {
+    try { ytPlayer.cueVideoById({ videoId: S.current.id, startSeconds: S.current.start || 0 }); } catch { /* ignore */ }
   }
   emit('player:ready');
 }
 
 // ------------------------------------------------------------ player events --
+function onYtState(e) { if (yt === ytPlayer) onStateChange(e); }
 function onStateChange(e) {
   const st = e.data;
   S.ui.state = st;
@@ -218,7 +250,7 @@ export function clearOverlay() {
 }
 
 export function openOnYouTube(item = S.current) {
-  if (!item) return;
+  if (!item || isTorrent(item)) return;
   let t = 0;
   try { t = ready ? yt.getCurrentTime() : 0; } catch { /* ignore */ }
   window.open(watchUrl(item.id, t > 5 ? t : 0), '_blank', 'noopener');
@@ -226,7 +258,10 @@ export function openOnYouTube(item = S.current) {
 
 // ----------------------------------------------------------------- loading --
 function loadNow({ id, start = 0, end = null, autoplay = true }) {
+  if (isTorrent(S.current) && S.current.id === id) return loadTorrent(S.current, { start, autoplay });
+  tLoad++;                                              // a torrent that is still connecting must not take over
   const run = () => {
+    if (yt !== ytPlayer || !ready) useEngine('yt');
     clearOverlay();
     const args = { videoId: id };
     if (start) args.startSeconds = start;
@@ -254,12 +289,13 @@ function loadNow({ id, start = 0, end = null, autoplay = true }) {
       }, 7000);
     }
   };
-  if (!ready) pendingLoad = run; else run();
+  if (!ytReady) pendingLoad = run; else run();
 }
 
 function isGeneric(title) { return !title || title === 'YouTube video'; }
 
 async function ensureMeta(id) {
+  if (isTorrent(S.current)) return;
   const m = await getMeta(id);
   if (!m || S.current?.id !== id) return;
   const patch = {};
@@ -284,9 +320,9 @@ export function playItem(raw, opts = {}) {
 
   if (S.native) { leaveNative(); }
   if (S.current && S.current.id === item.id && !opts.force) {
-    // already loaded: just seek / resume instead of reloading the iframe
-    if (start != null) seekTo(start);
-    if (autoplay && ready) { try { yt.playVideo(); } catch { /* ignore */ } }
+    // already loaded: never reload. Only an explicit, meaningful jump seeks; re-opening the page (miniplayer on/off) must not rewind.
+    if (start != null && start > 0 && Math.abs((S.ui.time || 0) - start) > 2 && opts.explicitStart) seekTo(start);
+    if (autoplay && ready && [-1, ENDED, CUED].includes(S.ui.state)) { try { yt.playVideo(); } catch { /* ignore */ } }
     return;
   }
   if (S.current && S.current.id !== item.id && !fromBack) {
@@ -306,7 +342,7 @@ export function playItem(raw, opts = {}) {
   loadNow({ id: item.id, start: start || 0, end, autoplay });
   emit('current', S.current);
   updateMediaSession();
-  if (isGeneric(item.title)) ensureMeta(item.id);
+  if (isGeneric(item.title) && !isTorrent(item)) ensureMeta(item.id);
   scheduleRelated();
   if (!opts.fromRoom && hooks.active() && hooks.load) {
     hooks.load(S.current, { start: start || 0, auto: !!opts.auto, basis, autoplay });
@@ -552,7 +588,7 @@ function nativeEnded() {
 
 // --------------------------------------------------------------- next / prev --
 function hasNext() {
-  if (S.queue.length) return true;
+  if (queue.upcoming().length || (S.queue.length && S.settings.loop === 'all')) return true;
   if (S.ctx && (S.ctx.index + 1 < S.ctx.items.length || S.ctx.hasMore || S.settings.loop === 'all')) return true;
   return !!S.settings.autoplay;
 }
@@ -567,10 +603,14 @@ function pickShuffleIndex(c) {
 async function pickNext() {
   for (let attempts = 0; attempts < 6; attempts++) {
     let found = null;
-    if (S.queue.length) {
-      const i = S.settings.shuffle ? Math.floor(Math.random() * S.queue.length) : 0;
-      found = { item: queue.takeAt(i), keepCtx: true };
-      if (S.settings.loop === 'all' && !S.ctx && S.current) queue.add(S.current);      // rotate the queue
+    let upcoming = queue.upcoming();
+    if (!upcoming.length && S.queue.length && S.settings.loop === 'all') {      // the whole queue has been played: go round again
+      queue.unplay();
+      upcoming = queue.upcoming();
+    }
+    if (upcoming.length) {
+      const it = S.settings.shuffle ? upcoming[Math.floor(Math.random() * upcoming.length)] : upcoming[0];
+      found = { item: it, qid: it.qid, keepCtx: true };
     } else if (S.ctx && S.ctx.items.length) {
       const c = S.ctx;
       let nextIdx = S.settings.shuffle ? pickShuffleIndex(c) : c.index + 1;
@@ -588,7 +628,10 @@ async function pickNext() {
       if (r) found = { item: r, keepCtx: false };
     }
     if (!found) return null;
-    if (unplayable.has(found.item.id)) continue;          // skip things that already failed this session
+    if (unplayable.has(found.item.id)) {                  // skip things that already failed this session (they stay in the queue)
+      if (found.qid) { const i = S.queue.findIndex((q) => q.qid === found.qid); if (i >= 0) queue.markPlayed(i); }
+      continue;
+    }
     return found;
   }
   return null;
@@ -600,6 +643,8 @@ export async function playNext({ auto = false } = {}) {
   if (!auto) toast.last = null;
   const next = await pickNext();
   if (next) {
+    // the queue item is MARKED played (it stays in the list), never removed
+    if (next.qid) { const i = S.queue.findIndex((q) => q.qid === next.qid); if (i >= 0) queue.markPlayed(i); }
     playItem(next.item, { keepCtx: next.keepCtx, force: next.item.id === S.current?.id, auto });
     return true;
   }
@@ -623,8 +668,8 @@ export function playPrev() {
 }
 
 export function playQueueAt(i) {
-  const item = queue.takeAt(i);
-  if (item) playItem(item, { keepCtx: true });
+  const item = queue.markPlayed(i);
+  if (item) playItem(item, { keepCtx: true, force: true });
 }
 
 export function playCtxAt(i) {
@@ -648,11 +693,12 @@ export function enqueue(items, { next = false } = {}) {
 // ------------------------------------------------------------------ related --
 function scheduleRelated() {
   clearTimeout(relatedTimer);
+  if (isTorrent(S.current)) { S.related = { for: S.current.id, items: [] }; emit('related'); return; }
   relatedTimer = setTimeout(() => loadRelated(S.current), 1500);
 }
 
 export async function loadRelated(item, { force = false } = {}) {
-  if (!item || !item.id) return;
+  if (!item || !item.id || isTorrent(item)) return;
   if (!force && S.related.for === item.id && !S.related.error) return;
   S.related = { for: item.id, items: [], loading: true };
   emit('related');
@@ -669,7 +715,7 @@ export async function loadRelated(item, { force = false } = {}) {
 
 async function nextRelated() {
   const cur = S.current;
-  if (!cur) return null;
+  if (!cur || isTorrent(cur)) return null;
   if (!(S.related.for === cur.id && S.related.items.length)) {
     try {
       const r = await api('/api/related', { id: cur.id, title: cur.title, uploader: cur.channel, limit: 15 }, { timeout: 40000 });
@@ -686,6 +732,137 @@ async function nextRelated() {
   return pick || null;
 }
 
+// ------------------------------------------------------------------ torrents --
+// A torrent file is played through the same control bar as a YouTube video: the server streams the file over
+// HTTP (Range requests, pieces prioritised around the playhead) and the HTML5 adapter exposes the IFrame API.
+function stopTorrentWatch() {
+  if (tCtl?.timer) clearInterval(tCtl.timer);
+  tCtl = null;
+}
+
+function setTorrentStatus(text, sub = '') {
+  emit('torrent:status', { text, sub, ctl: tCtl });
+}
+
+async function loadTorrent(item, { start = 0, autoplay = true }) {
+  const my = ++tLoad;
+  const t = item.torrent;
+  useEngine('h5');
+  clearOverlay();
+  stopTorrentWatch();
+  tCtl = { id: t.hash, file: t.file, info: null, timer: null, mode: 'native' };
+  showOverlay({ icon: 'download', title: 'Connecting to peers…', text: 'Fetching the torrent details. This can take a little while when few people are sharing it.', actions: [] });
+  const progress = (inf) => {
+    if (my !== tLoad) return;
+    const bits = [];
+    if (inf.peers != null) bits.push(`${inf.peers} peer${inf.peers === 1 ? '' : 's'}`);
+    if (inf.down) bits.push(tapi.fmtRate(inf.down));
+    setTorrentStatus(inf.has_metadata ? 'Buffering' : 'Looking for peers', bits.join(' · '));
+    const c = els.overlay?.querySelector('p');
+    if (c && !els.overlay.hidden && !inf.has_metadata) c.textContent = bits.length ? bits.join(' · ') : 'Looking for peers…';
+  };
+  try {
+    await tapi.add({ magnet: t.magnet });
+    const inf = await tapi.whenReady(t.hash, { onProgress: progress });
+    if (my !== tLoad) return;
+    const file = inf.files.find((f) => f.index === t.file) || inf.files.find((f) => f.kind === 'video') || inf.files[0];
+    if (!file) throw new Error('This torrent has no files.');
+    t.file = file.index;
+    await tapi.want(t.hash, file.index, false);
+    if (my !== tLoad) return;
+    tCtl.info = inf;
+    tCtl.file = file.index;
+    {                                                         // now that the file list is known: a real title instead of "Torrent"
+      const nm = file.name.replace(/\.[^.]+$/, '').replace(/[._]+/g, ' ').trim() || file.name;
+      Object.assign(S.current, { title: nm, channel: inf.name || 'Torrent' });
+      Object.assign(S.current.torrent, { name: inf.name || '', size: file.size, magnet: inf.magnet || t.magnet });
+      updateHistoryMeta(S.current.id, { title: nm, channel: S.current.channel });
+      persistCurrent();
+      emit('current', S.current);
+    }
+    const subs = inf.files.filter((f) => f.subtitle);
+    attachSubtitles(subs);
+    const useCompat = !file.native;                         // mkv, avi ... are repackaged on the fly by the server
+    tCtl.mode = useCompat ? 'remux' : 'native';
+    const url = tapi.streamUrl(t.hash, file.index);
+    clearOverlay();
+    h5.load(url, {
+      start, autoplay, duration: S.current?.duration || 0,
+      compatBuilder: useCompat ? (at) => tapi.compatUrl(t.hash, file.index, at, tCtl.mode === 'transcode' ? 'transcode' : 'remux') : null,
+    });
+    // the download progress shown next to the player
+    tCtl.timer = setInterval(async () => {
+      try {
+        const cur = await tapi.info(t.hash);
+        if (my !== tLoad || !tCtl) return;
+        tCtl.info = cur;
+        progress(cur);
+        emit('torrent:info', cur);
+      } catch { /* the engine may be busy; try again */ }
+    }, 2000);
+    // metadata may have found a duration we did not know yet
+    setTimeout(() => { if (my === tLoad && !S.current.duration) { const d = h5.getDuration(); if (d > 0) { S.current.duration = Math.round(d); emit('current', S.current); } } }, 4000);
+    stallTimer && clearTimeout(stallTimer);
+  } catch (err) {
+    if (my !== tLoad) return;
+    showOverlay({
+      icon: 'alert', title: "Couldn't start this torrent",
+      text: err.message || 'The torrent could not be opened.',
+      actions: [
+        { label: 'Try again', primary: true, onClick: () => loadTorrent(item, { start, autoplay }) },
+        ...(hasNext() ? [{ label: 'Skip', onClick: () => { clearOverlay(); playNext({ auto: true }); } }] : []),
+      ],
+    });
+  }
+}
+
+function attachSubtitles(subs) {
+  const v = els.video;
+  if (!v) return;
+  v.querySelectorAll('track').forEach((t) => t.remove());
+  subs.slice(0, 6).forEach((f, i) => {
+    const tr = document.createElement('track');
+    tr.kind = 'subtitles';
+    tr.label = f.name.replace(/\.[^.]+$/, '').slice(-40);
+    tr.srclang = (/\b([a-z]{2})\b\.(srt|vtt)$/i.exec(f.name) || [])[1] || 'en';
+    tr.src = tapi.subtitleUrl(tCtl.id, f.index);
+    tr.default = i === 0 && S.settings.subtitles !== false;
+    v.append(tr);
+  });
+  emit('torrent:subs', subs);
+}
+
+/** Force a playback mode from the UI ('native' | 'remux' | 'transcode'), keeping the position. */
+export function setTorrentMode(mode) {
+  if (!tCtl || !isTorrent(S.current) || !h5) return;
+  const t = S.current.torrent;
+  const at = h5.getCurrentTime();
+  const wasPlaying = S.ui.state !== PAUSED;
+  tCtl.mode = mode;
+  const builder = mode === 'native' ? null : (x) => tapi.compatUrl(t.hash, t.file, x, mode);
+  h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: builder });
+}
+
+/** The browser cannot decode the file as it is: repackage, then (if that is not enough) re-encode on the server. */
+function onH5Error(e) {
+  if (!tCtl || !isTorrent(S.current)) return;
+  const at = h5.getCurrentTime();
+  const t = S.current.torrent;
+  const wasPlaying = S.ui.state !== PAUSED;
+  if (e.data === 'unsupported' && tCtl.mode === 'native') {
+    tCtl.mode = 'remux';
+    toast('Repackaging this video so the browser can play it…', { timeout: 3000 });
+    h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: (x) => tapi.compatUrl(t.hash, t.file, x, 'remux') });
+  } else if (e.data === 'unsupported' && tCtl.mode === 'remux') {
+    tCtl.mode = 'transcode';
+    toast('Converting the video on the server (needs a moment to start)…', { timeout: 4000 });
+    h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: (x) => tapi.compatUrl(t.hash, t.file, x, 'transcode') });
+  } else if (e.data === 'unsupported') {
+    showOverlay({ icon: 'alert', title: "This format can't be played in the browser", text: 'You can download the file and open it in a desktop player instead.',
+      actions: [{ label: 'Download', primary: true, onClick: () => { window.location.href = tapi.downloadUrl(t.hash, t.file); } }] });
+  }
+}
+
 // ----------------------------------------------------------------- the shell --
 const isNarrow = () => window.matchMedia('(max-width: 1000px)').matches;
 
@@ -693,6 +870,7 @@ const isNarrow = () => window.matchMedia('(max-width: 1000px)').matches;
 export function currentWatchHref() {
   const c = S.current;
   if (!c?.id) return null;
+  if (isTorrent(c)) return href(routes.torrents('watch', c.torrent.hash, c.torrent.file));
   return href(routes.watch({
     id: c.id, list: S.ctx && !S.ctx.native ? S.ctx.id : null, index: S.ctx && S.ctx.index >= 0 ? S.ctx.index + 1 : null,
   }));
@@ -703,6 +881,7 @@ export function openWatchPage() {
   const to = currentWatchHref();
   if (!to) return;
   S.ui.pip = false;
+  emit('pip', false);
   if (S.settings.miniHidden) saveSettings({ miniHidden: false });
   navigate(to);
 }
@@ -717,12 +896,13 @@ export function openWatchPage() {
 export function togglePip(force) {
   if (!S.current?.id && !S.native) { toast('Start a video first, then pop it out with the miniplayer.', { timeout: 2500 }); return; }
   if (S.ui.route === 'watch') {
-    const want = typeof force === 'boolean' ? force : !S.ui.pip;
-    if (want === S.ui.pip) return;
-    S.ui.pip = want;
-    if (want && S.settings.miniHidden) saveSettings({ miniHidden: false });
-    emit('pip', want);
-    syncShell();
+    if (force === false) return;                // already the full view
+    // Turning the miniplayer on takes the whole watch page away: the player floats in the corner and the page that
+    // was open before (search results, home, a channel ...) comes back. The video itself is never reloaded.
+    S.ui.pip = true;
+    if (S.settings.miniHidden) saveSettings({ miniHidden: false });
+    emit('pip', true);
+    navigate(S.ui.lastPage && !/^\/watch/.test(S.ui.lastPage) ? S.ui.lastPage : '/');
     return;
   }
   if (S.settings.miniHidden) { saveSettings({ miniHidden: false }); syncShell(); return; }
@@ -763,7 +943,7 @@ function updateMediaSession() {
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: S.current.title || 'YouTube video', artist: S.current.channel || '',
-      artwork: [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
+      artwork: isTorrent(S.current) ? [] : [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
     });
   } catch { /* ignore */ }
 }
@@ -781,4 +961,4 @@ function bindMediaSession() {
   on('current', updateMediaSession);
 }
 
-export { PLAYING, PAUSED, ENDED, BUFFERING, CUED, uid };
+export { PLAYING, PAUSED, ENDED, BUFFERING, CUED, uid, isTorrent };

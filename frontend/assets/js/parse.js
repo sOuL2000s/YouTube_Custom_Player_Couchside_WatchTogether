@@ -143,8 +143,7 @@ export const routes = {
   history: () => '/history',
   saved: () => '/saved',
   room: (code) => `/room/${enc(code)}`,
-  feed: () => '/feed',
-  library: (tab = 'liked', id) => `/library/${tab}${id ? `/${enc(id)}` : ''}`,
+  torrents: (...parts) => `/torrents${parts.filter((p) => p !== '' && p != null).map((p) => `/${enc(String(p))}`).join('')}`,
 };
 
 /** Where should a parsed input go? Videos go to the preview ("link") page, like the original app. */

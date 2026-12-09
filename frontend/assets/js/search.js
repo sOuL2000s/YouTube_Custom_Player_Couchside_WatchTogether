@@ -1,10 +1,12 @@
 // Top-bar search: suggestions (keyboard navigable), recent searches, URL/ID detection.
 import { $, h, icon, debounce } from './util.js';
-import { S, pushRecent, removeRecent } from './state.js';
-import { api, backend } from './api.js';
+import { S, on, pushRecent, removeRecent } from './state.js';
+import { api, backend, onBackend } from './api.js';
 import { navigate } from './router.js';
 import { parseInput, routeForParsed, routes, href } from './parse.js';
 import { toast } from './toast.js';
+import { submitTorrentQuery } from './torrentui.js';
+import { store } from './util.js';
 
 let input, box, list, items = [], active = -1, ctl = null;
 
@@ -28,6 +30,14 @@ export function initSearch() {
   });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#searchForm')) close(); });
   updateClear();
+  const paintMode = () => {
+    const bt = S.ui.mode === 'torrent';
+    input.placeholder = bt ? 'Search torrents, or paste a magnet link / .torrent URL' : 'Search, or paste any YouTube link / ID / @handle';
+    document.querySelectorAll('.mode-tab').forEach((a) => a.classList.toggle('active', a.dataset.mode === (bt ? 'torrent' : 'yt')));
+  };
+  on('mode', paintMode);
+  paintMode();
+  onBackend((e) => { if (e.phase === 'live' && document.activeElement === input) refresh(); });
 }
 
 const updateClear = () => { $('#searchClear').hidden = !input.value; };
@@ -40,6 +50,7 @@ export function submit(raw) {
   const text = (raw || '').trim();
   close();
   if (!text) return;
+  if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
   const parsed = parseInput(text);
   if (parsed.type !== 'search') {
     const to = routeForParsed(parsed, { autoplay: true });
@@ -55,6 +66,10 @@ export function submit(raw) {
 const refresh = debounce(async () => {
   const q = input.value.trim();
   const mine = ++seq;
+  if (S.ui.mode === 'torrent') {                                // torrent mode: only your own recent torrent searches, nothing is sent anywhere
+    items = store.get('ytp.btRecent', []).filter((t) => !q || t.toLowerCase().includes(q.toLowerCase())).slice(0, 6).map((t) => ({ text: t, recent: true, bt: true }));
+    return render();
+  }
   if (!q) {
     items = S.recent.map((t) => ({ text: t, recent: true }));
     return render();
@@ -66,18 +81,43 @@ const refresh = debounce(async () => {
   }
   items = S.recent.filter((t) => t.toLowerCase().includes(q.toLowerCase())).slice(0, 3).map((t) => ({ text: t, recent: true }));
   render();
-  if (!backend.live) return;                      // don't wake the server for typing suggestions
   ctl?.abort();
   ctl = new AbortController();
-  try {
-    const r = await api('/api/suggest', { q, hl: (navigator.language || 'en').split('-')[0] }, { signal: ctl.signal, wait: false, timeout: 6000, retry: false });
-    if (mine !== seq || input.value.trim() !== q) return;
-    const have = new Set(items.map((i) => i.text.toLowerCase()));
-    items = [...items, ...(Array.isArray(r) ? r : []).filter((s) => !have.has(s.toLowerCase())).map((text) => ({ text }))].slice(0, 10);
-    render();
-  } catch { /* suggestions are optional */ }
+  const signal = ctl.signal;
+  const lang = (navigator.language || 'en').split('-')[0];
+  let list = sugCache.get(`${lang}|${q.toLowerCase()}`);
+  if (!list) {
+    // server first (if it is awake), the browser's own JSONP request to YouTube's suggest endpoint otherwise
+    try {
+      if (backend.live) {
+        const r = await api('/api/suggest', { q, hl: lang }, { signal, wait: false, timeout: 5000, retry: false });
+        if (Array.isArray(r) && r.length) list = r;
+      }
+    } catch { /* fall through to JSONP */ }
+    if (!list) { try { list = await jsonpSuggest(q, lang); } catch { /* optional */ } }
+    if (list?.length) { sugCache.set(`${lang}|${q.toLowerCase()}`, list); if (sugCache.size > 80) sugCache.delete(sugCache.keys().next().value); }
+  }
+  if (signal.aborted || mine !== seq || input.value.trim() !== q || !list) return;
+  const have = new Set(items.map((i) => i.text.toLowerCase()));
+  items = [...items, ...list.filter((x) => !have.has(x.toLowerCase())).map((text) => ({ text }))].slice(0, 10);
+  render();
 }, 140);
 let seq = 0;
+const sugCache = new Map();
+
+/** YouTube's suggest endpoint answers JSONP, which works straight from the page (no server, no CORS). */
+function jsonpSuggest(q, hl) {
+  return new Promise((resolve, reject) => {
+    const cb = `__ytpSug${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+    const el = document.createElement('script');
+    const done = (fn, v) => { clearTimeout(t); delete window[cb]; el.remove(); fn(v); };
+    const t = setTimeout(() => done(reject, new Error('timeout')), 4000);
+    window[cb] = (data) => done(resolve, Array.isArray(data?.[1]) ? data[1].map((x) => (Array.isArray(x) ? x[0] : x)).filter(Boolean) : []);
+    el.onerror = () => done(reject, new Error('blocked'));
+    el.src = `https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=${encodeURIComponent(hl)}&q=${encodeURIComponent(q)}&jsonp=${cb}`;
+    document.head.append(el);
+  });
+}
 
 function describe(p) {
   return ({ video: 'Open video', playlist: 'Open playlist', channel: 'Open channel', clip: 'Open clip', home: 'Open YouTube' })[p.type] || 'Open link';
@@ -94,7 +134,7 @@ function render() {
     h('span', { class: 'suggest-text' }, it.text),
     it.link && h('span', { class: 'muted' }, it.link),
     it.recent && h('button', { class: 'icon-btn', 'aria-label': `Remove ${it.text}`, title: 'Remove',
-      onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); removeRecent(it.text); items.splice(i, 1); render(); } }, icon('x', 16))));
+      onMousedown: (e) => { e.preventDefault(); e.stopPropagation(); if (it.bt) store.set('ytp.btRecent', store.get('ytp.btRecent', []).filter((x) => x !== it.text)); else removeRecent(it.text); items.splice(i, 1); render(); } }, icon('x', 16))));
   });
   box.hidden = false;
   input.setAttribute('aria-expanded', 'true');

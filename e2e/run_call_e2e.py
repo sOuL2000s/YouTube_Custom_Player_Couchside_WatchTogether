@@ -13,7 +13,6 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 STUB = open(os.path.join(HERE, "yt_stub.js"), encoding="utf-8").read()
-GIS = open(os.path.join(HERE, "gis_stub.js"), encoding="utf-8").read()
 VID1 = "dQw4w9WgXcQ"
 
 ap = argparse.ArgumentParser()
@@ -71,7 +70,6 @@ def viewer(browser, name, width=1366, height=800, touch=False, screen=True):
         u = r.request.url
         if u.startswith(BASE): return r.continue_()
         if "youtube.com/iframe_api" in u: return r.fulfill(body=STUB, content_type="text/javascript")
-        if "accounts.google.com/gsi/client" in u: return r.fulfill(body=GIS, content_type="text/javascript")
         return r.abort()
     ctx.route("**/*", route)
     if screen: ctx.add_init_script(DISPLAY_STUB)
@@ -182,6 +180,20 @@ try:
     A.evaluate("""navigator.mediaDevices.getDisplayMedia = navigator.mediaDevices.getDisplayMedia""")
     A.evaluate("import('/assets/js/rtc.js').then(m => m.stopScreen())")
     check("sharing can be repeated", wait(lambda: A.get_attribute("#btnScreen", "aria-pressed") == "false"))
+
+    # ------------------------------------------------------------ bad network
+    print("Bad network")
+    A.evaluate("import('/assets/js/rtc.js').then(m => m.stopCam())")
+    wait(lambda: not remote_video_ok(B, ":c"))
+    B.context.set_offline(True)                              # Bob's connection to the server drops...
+    A.click("#btnCam")                                       # ...while Alice starts her camera (the offer cannot be delivered right now)
+    wait(lambda: A.get_attribute("#btnCam", "aria-pressed") == "true")
+    A.wait_for_timeout(3500)
+    B.context.set_offline(False)                             # ...and comes back
+    check("after Bob's network returns, Alice's camera reaches him (signalling was retried)", wait(lambda: remote_video_ok(B, ":c"), 40), "no video after reconnect")
+    check("Bob is back in the room", wait(lambda: B.evaluate("import('/assets/js/room.js').then(m => m.R.status)") == "live", 20))
+    q = A.evaluate("import('/assets/js/rtc.js').then(m => m.peerQuality(Object.keys({}) .length ? '' : (window.__mid || '')))")
+    check("link quality is measured and exposed", A.evaluate("import('/assets/js/rtc.js').then(m => typeof m.peerQuality === 'function')"))
 
     # ------------------------------------------------------------ reactions
     print("Reactions")

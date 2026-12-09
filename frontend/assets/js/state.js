@@ -7,7 +7,7 @@ export const emit = bus.emit;
 
 const DEFAULT_SETTINGS = {
   autoplay: true, shuffle: false, loop: 'off', volume: 100, muted: false, rate: 1,
-  theme: 'dark', sidebar: true, theater: false, miniHidden: false,
+  theme: 'dark', sidebar: true, theater: false, miniHidden: false, mode: 'yt',
 };
 
 export const S = {
@@ -20,7 +20,8 @@ export const S = {
   recent: [],             // recent searches
   related: { for: null, items: [] },
   back: [],               // session "previous track" stack
-  ui: { state: -1, time: 0, dur: 0, seeking: false, route: 'home', playerReady: false },
+  queueCur: null,         // qid of the queue item that is playing now
+  ui: { state: -1, time: 0, dur: 0, seeking: false, route: 'home', playerReady: false, mode: 'yt', lastPage: '/' },
 };
 
 // ------------------------------------------------------------- item shape --
@@ -36,7 +37,7 @@ export function normItem(x) {
     channel_id: x.channel_id || null,
     channel_handle: x.channel_handle || null,
     duration: x.duration ?? null,
-    thumbnail: x.thumbnail || thumbFor(id),
+    thumbnail: x.thumbnail || (x.kind === 'torrent' ? '' : thumbFor(id)),
     view_count: x.view_count ?? null,
     timestamp: x.timestamp ?? null,
     live_status: x.live_status || null,
@@ -47,10 +48,14 @@ export function normItem(x) {
     subscribers: x.subscribers ?? null,
     verified: !!x.verified,
     viewers: x.viewers ?? null,
+    torrent: x.torrent && x.torrent.magnet ? { hash: x.torrent.hash, file: x.torrent.file, magnet: x.torrent.magnet, name: x.torrent.name || '', size: x.torrent.size || 0 } : null,
   };
 }
 
+export const isTorrent = (it) => !!it && (it.kind === 'torrent' || (typeof it.id === 'string' && it.id.startsWith('bt') && !!it.torrent));
+
 const slim = (it) => ({
+  kind: it.kind === 'torrent' ? 'torrent' : undefined, torrent: it.torrent || undefined,
   id: it.id, title: it.title, channel: it.channel, channel_id: it.channel_id, channel_handle: it.channel_handle,
   duration: it.duration, thumbnail: it.thumbnail, live_status: it.live_status, is_short: it.is_short,
   view_count: it.view_count, timestamp: it.timestamp,
@@ -69,7 +74,10 @@ export function saveSettings(patch = {}) {
   emit('settings', patch);
 }
 
-const persistQueue = () => persistSoon('ytp.queue', () => S.queue.map((q) => ({ ...slim(q), qid: q.qid })));
+const queueSnapshot = () => S.queue.map((q) => ({ ...slim(q), qid: q.qid, played: !!q.played }));
+// the queue is written at once (not debounced): nothing the person queued may be lost to a closing tab or a crash
+const persistQueue = () => { if (!queueHook) store.set('ytp.queue', queueSnapshot()); };
+window.addEventListener('pagehide', () => { if (!queueHook) store.set('ytp.queue', queueSnapshot()); });
 const persistHistory = () => persistSoon('ytp.history', () => S.history.map((h) => ({ ...slim(h), at: h.at })));
 const persistSaved = () => persistSoon('ytp.saved', () => S.saved.map(slim));
 const persistRecent = () => persistSoon('ytp.recent', () => S.recent);
@@ -84,7 +92,7 @@ export function persistCurrent(pos = null) {
 
 export function loadPersisted() {
   const q = store.get('ytp.queue') ?? store.get('yt_queue', []);          // yt_queue = pre-rewrite key
-  S.queue = (Array.isArray(q) ? q : []).map((x) => (x && normItem(x) ? { ...normItem(x), qid: x.qid || uid() } : null)).filter(Boolean);
+  S.queue = (Array.isArray(q) ? q : []).map((x) => (x && normItem(x) ? { ...normItem(x), qid: x.qid || uid(), played: !!x.played } : null)).filter(Boolean);
   const hist = store.get('ytp.history', []);
   S.history = (Array.isArray(hist) ? hist : []).map((x) => (normItem(x) ? { ...normItem(x), at: x.at || Date.now() } : null)).filter(Boolean);
   const saved = store.get('ytp.saved', []);
@@ -112,24 +120,54 @@ export const setQueueHook = (hook) => { queueHook = hook; };
 
 export const queue = {
   add(items, { next = false } = {}) {
-    const list = [items].flat().map(normItem).filter(Boolean).map((i) => ({ ...i, qid: uid() }));
+    const list = [items].flat().map(normItem).filter(Boolean).map((i) => ({ ...i, qid: uid(), played: false }));
     if (!list.length) return 0;
     if (queueHook) { queueHook.add(list, next); return list.length; }
-    if (next) S.queue.unshift(...list); else S.queue.push(...list);
+    if (next) {
+      // "play next" goes right after whatever is playing now (before the first upcoming item), not in front of already-played ones
+      const at = Math.max(0, S.queue.findIndex((q) => !q.played));
+      S.queue.splice(S.queue.some((q) => !q.played) ? at : S.queue.length, 0, ...list);
+    } else S.queue.push(...list);
     persistQueue();
     emit('queue');
     return list.length;
   },
-  removeAt(i, { taken = false } = {}) {
+  removeAt(i) {
     if (i < 0 || i >= S.queue.length) return null;
     const [gone] = S.queue.splice(i, 1);
-    if (queueHook) queueHook[taken ? 'take' : 'remove'](gone.qid);
+    if (queueHook) queueHook.remove(gone.qid);
     else persistQueue();
     emit('queue');
     return gone;
   },
-  /** Remove and return item i (used when it starts playing). */
-  takeAt(i) { return queue.removeAt(i, { taken: true }); },
+  /** An item started playing. It STAYS in the queue (marked as played) so nothing is ever lost. */
+  markPlayed(i) {
+    const it = S.queue[i];
+    if (!it) return null;
+    if (!it.played) {
+      it.played = true;
+      if (queueHook) queueHook.take(it.qid); else persistQueue();
+    }
+    S.queueCur = it.qid;
+    emit('queue');
+    return it;
+  },
+  /** Back to "upcoming" (loop, or the person wants it again). */
+  unplay(qid = null) {
+    let changed = false;
+    S.queue.forEach((q) => { if ((qid == null || q.qid === qid) && q.played) { q.played = false; changed = true; } });
+    if (!changed) return;
+    if (queueHook) queueHook.unplay(qid); else persistQueue();
+    emit('queue');
+  },
+  /** Everything not played yet, in order. */
+  upcoming() { return S.queue.filter((q) => !q.played); },
+  removePlayed() {
+    const gone = S.queue.filter((q) => q.played);
+    if (!gone.length) return 0;
+    gone.forEach((g) => { const i = S.queue.indexOf(g); if (i >= 0) queue.removeAt(i); });
+    return gone.length;
+  },
   move(from, to) {
     if (from === to || from < 0 || from >= S.queue.length) return;
     to = Math.max(0, Math.min(S.queue.length - 1, to));
@@ -142,30 +180,38 @@ export const queue = {
   clear() {
     const old = S.queue;
     S.queue = [];
+    S.queueCur = null;
     if (queueHook) queueHook.clear();
     else persistQueue();
     emit('queue');
     return old;
   },
-  restore(items) { S.queue = items; if (!queueHook) persistQueue(); emit('queue'); },
+  restore(items) {
+    S.queue = items;
+    if (queueHook) { queueHook.clear(); queueHook.add(items.filter((q) => !q.played), false); } else persistQueue();
+    emit('queue');
+  },
   shuffle() {
     if (queueHook) return;                                   // the shared order is not ours to shuffle
-    for (let i = S.queue.length - 1; i > 0; i--) {
+    const up = S.queue.filter((q) => !q.played);
+    for (let i = up.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [S.queue[i], S.queue[j]] = [S.queue[j], S.queue[i]];
+      [up[i], up[j]] = [up[j], up[i]];
     }
+    let k = 0;
+    S.queue = S.queue.map((q) => (q.played ? q : up[k++]));
     persistQueue();
     emit('queue');
   },
   /** The room's queue as the server has it (never written to localStorage). */
   setMirror(items) {
-    S.queue = (Array.isArray(items) ? items : []).map((x) => (normItem(x) ? { ...normItem(x), qid: x.qid || uid(), by: x.by || '', by_mid: x.by_mid || null } : null)).filter(Boolean);
+    S.queue = (Array.isArray(items) ? items : []).map((x) => (normItem(x) ? { ...normItem(x), qid: x.qid || uid(), by: x.by || '', by_mid: x.by_mid || null, played: !!x.played } : null)).filter(Boolean);
     emit('queue');
   },
   /** Back from a room: bring the personal queue back. */
   reloadPersonal() {
     const q = store.get('ytp.queue', []);
-    S.queue = (Array.isArray(q) ? q : []).map((x) => (x && normItem(x) ? { ...normItem(x), qid: x.qid || uid() } : null)).filter(Boolean);
+    S.queue = (Array.isArray(q) ? q : []).map((x) => (x && normItem(x) ? { ...normItem(x), qid: x.qid || uid(), played: !!x.played } : null)).filter(Boolean);
     emit('queue');
   },
 };

@@ -48,6 +48,9 @@ CODE_LEN = 6
 CODE_RE = re.compile(r"^[A-Z0-9]{4,12}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{16,128}$")
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+# a file inside a torrent: "bt" + 40-hex info-hash + "_" + file index
+TORRENT_ID_RE = re.compile(r"^bt[0-9a-f]{40}_\d{1,5}$")
+MAGNET_RE = re.compile(r"^magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\s]{0,1800}$")
 LIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 
 GRACE_SECONDS = 25            # how long a dropped connection may take to come back before the member is removed
@@ -138,10 +141,32 @@ def safe_thumb(url, vid):
     return default
 
 
+def sanitize_torrent_item(raw):
+    """A file of a torrent shared in a room. Everyone adds the magnet to *their own* engine and streams it from there."""
+    vid = raw.get("id")
+    t = raw.get("torrent")
+    if not isinstance(t, dict) or not isinstance(vid, str) or not TORRENT_ID_RE.match(vid):
+        return None
+    magnet = t.get("magnet")
+    if not isinstance(magnet, str) or not MAGNET_RE.match(magnet):
+        return None
+    return {
+        "kind": "torrent", "id": vid,
+        "title": clean_text(raw.get("title"), 200), "channel": clean_text(raw.get("channel"), 120) or "Torrent",
+        "channel_id": None, "channel_handle": None,
+        "duration": _int_or_none(raw.get("duration"), 0, 10 ** 7), "thumbnail": None,
+        "live_status": None, "is_short": False, "view_count": None, "timestamp": None,
+        "torrent": {"hash": vid[2:42], "file": int(vid.rsplit("_", 1)[1]), "magnet": magnet,
+                    "name": clean_text(t.get("name"), 200), "size": _int_or_none(t.get("size"), 0, 10 ** 13)},
+    }
+
+
 def sanitize_item(raw):
     if not isinstance(raw, dict):
         return None
     vid = raw.get("id")
+    if raw.get("kind") == "torrent":
+        return sanitize_torrent_item(raw)
     if not isinstance(vid, str) or not VIDEO_ID_RE.match(vid):
         return None
     live = raw.get("live_status")
@@ -532,8 +557,26 @@ class Room:
             self._push_queue("remove", m.mid)
         return {"ok": True}
 
-    def _ev_queue_take(self, m, ev):       # an auto-advance consumed the item: not a "control" action
-        return self._ev_queue_remove(m, ev)
+    def _ev_queue_take(self, m, ev):
+        """An item started playing. It stays in the queue (nothing is ever lost), marked as played."""
+        qid = ev.get("qid")
+        hit = next((q for q in self.queue if q["qid"] == qid), None)
+        if hit is not None and not hit.get("played"):
+            hit["played"] = True
+            self._push_queue("played", m.mid)
+        return {"ok": True}
+
+    def _ev_queue_unplay(self, m, ev):
+        """Loop: everything becomes upcoming again (or just one item when qid is given)."""
+        qid = ev.get("qid")
+        changed = False
+        for q in self.queue:
+            if (qid is None or q["qid"] == qid) and q.get("played"):
+                q["played"] = False
+                changed = True
+        if changed:
+            self._push_queue("unplay", m.mid)
+        return {"ok": True}
 
     def _ev_queue_move(self, m, ev):
         qid = ev.get("qid")
@@ -697,7 +740,7 @@ _EVENTS = {
     "play": Room._ev_play, "pause": Room._ev_pause, "seek": Room._ev_seek, "ended": Room._ev_ended,
     "rate": Room._ev_rate, "load": Room._ev_load,
     "queue_add": Room._ev_queue_add, "queue_remove": Room._ev_queue_remove, "queue_take": Room._ev_queue_take,
-    "queue_move": Room._ev_queue_move, "queue_clear": Room._ev_queue_clear,
+    "queue_move": Room._ev_queue_move, "queue_clear": Room._ev_queue_clear, "queue_unplay": Room._ev_queue_unplay,
     "chat": Room._ev_chat, "rename": Room._ev_rename, "host": Room._ev_host, "lock": Room._ev_lock,
     "sync": Room._ev_sync,
     "media": Room._ev_media, "rtc": Room._ev_rtc, "react": Room._ev_react, "draw": Room._ev_draw,
@@ -838,6 +881,7 @@ class RoomManager:
                         raw_mid = (r or {}).get("by_mid")
                         it["by"] = clean_text((r or {}).get("by"), 24) or (added_by.name if added_by else "")
                         it["by_mid"] = raw_mid if isinstance(raw_mid, str) and re.match(r"^[0-9a-f]{10}$", raw_mid) else (added_by.mid if added_by and not (r or {}).get("by") else None)
+                        it["played"] = bool((r or {}).get("played"))
                         room.queue.append(it)
 
     def _room_and_member(self, body):
