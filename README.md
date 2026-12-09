@@ -71,7 +71,8 @@ Switch the **YouTube / Torrents** toggle in the header. Torrent mode lets you:
 - **Watch together**: a torrent is just another item in a room — same sync, queue, chat, calls and miniplayer as YouTube videos. Everybody streams from the server, not from each other.
 - Subtitles (`.srt`/`.vtt` found in the torrent), a *compatibility mode* (server re-muxes/transcodes with ffmpeg for formats browsers cannot play, e.g. HEVC/AC3), and a **Transfers** page.
 
-Requirements: `pip install libtorrent` and, for compatibility mode, `ffmpeg` on the server. Without libtorrent the rest of the site works and torrent mode explains what is missing. Torrents are downloaded **to the server**, so use a host with disk and bandwidth (Render's free tier has an ephemeral disk and is not suited to big files). You are responsible for what you download; only open content you have the right to use.
+Nothing to set up: `pip install -r backend/requirements.txt` installs `libtorrent` and a bundled `ffmpeg` (`imageio-ffmpeg`), and `render.yaml` already pins a Python version those wheels support. If your platform has no libtorrent wheel,
+torrent search still works and the app says what is missing. (Manual equivalent: `pip install libtorrent` and, for compatibility mode, `ffmpeg`). Without libtorrent the rest of the site works and torrent mode explains what is missing. Torrents are downloaded **to the server**, so use a host with disk and bandwidth (Render's free tier has an ephemeral disk and is not suited to big files). You are responsible for what you download; only open content you have the right to use.
 
 | Variable | Purpose |
 |---|---|

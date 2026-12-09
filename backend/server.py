@@ -1776,7 +1776,8 @@ def main():
         threading.Thread(target=warm_home_loop, daemon=True).start()
     server = ThreadedServer(("", PORT), Handler)
     print(f"Couchside running at http://localhost:{PORT}")
-    print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}")
+    print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}; "
+          f"ffmpeg (compatibility mode): {torrent_engine.find_ffmpeg() or 'missing (pip install imageio-ffmpeg)'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"
           f"{'  cookies: on' if COOKIE_FILE else ''}{'  proxy: on' if PROXY else ''}")
     try:

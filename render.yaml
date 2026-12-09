@@ -6,11 +6,18 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: python server.py
     plan: free
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8        # libtorrent ships wheels for this version
+      - key: TORRENT_MAX_GB
+        value: "4"            # Render's free disk is small; oldest idle torrents are evicted automatically
+      - key: TORRENT_MAX_ACTIVE
+        value: "3"
     # Optional (fixes "Sign in to confirm you're not a bot" on datacenter IPs):
     #   YT_COOKIES      - contents of a Netscape cookies.txt from a throwaway YouTube account
     #   YT_PROXY        - e.g. http://user:pass@host:port (residential proxy)
     #   YT_MAX_CONCURRENCY - parallel yt-dlp jobs (default 3)
-    #   Torrent mode needs the optional `libtorrent` package (+ ffmpeg for compatibility mode) and real disk; see README (TORRENT_* variables).
+    #   Torrent mode installs automatically (libtorrent + bundled ffmpeg). Tune with TORRENT_* variables, see README.
     #   TURN_URLS + TURN_SECRET (or TURN_USERNAME + TURN_CREDENTIAL) - relay for voice/video/screen share on strict networks.
     #   STUN_URLS       - override the default public STUN servers. See README ("Optional: TURN relay").
 

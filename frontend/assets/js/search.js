@@ -49,7 +49,7 @@ export function setSearchText(t) { if (input) { input.value = t || ''; updateCle
 export function submit(raw) {
   const text = (raw || '').trim();
   close();
-  if (!text) return;
+  if (!text) { input.focus(); return; }
   if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
   const parsed = parseInput(text);
   if (parsed.type !== 'search') {

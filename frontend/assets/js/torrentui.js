@@ -66,7 +66,7 @@ const legal = () => h('p', { class: 'bt-legal' },
 function searchForm(q = '', all = false) {
   const input = h('input', { type: 'text', value: q, placeholder: 'Search torrents, or paste a magnet link / .torrent URL', 'aria-label': 'Search torrents', autocomplete: 'off', spellcheck: 'false' });
   const allBox = h('input', { type: 'checkbox', checked: all });
-  const form = h('form', { class: 'bt-search', onSubmit: (e) => { e.preventDefault(); submitTorrentQuery(input.value, allBox.checked); } },
+  const form = h('form', { class: 'bt-search', onSubmit: (e) => { e.preventDefault(); if (!input.value.trim()) { input.focus(); return; } submitTorrentQuery(input.value, allBox.checked); } },
     input, h('button', { class: 'btn btn-primary', type: 'submit' }, icon('search', 18), 'Search'));
   return { form, input, allBox, allLabel: h('label', { class: 'muted small' }, allBox, ' include non-video results') };
 }

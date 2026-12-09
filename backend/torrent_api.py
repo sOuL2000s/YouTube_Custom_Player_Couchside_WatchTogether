@@ -244,7 +244,7 @@ def _serve_subtitle(h, ih, index, size):
 
 def _serve_compat(h, ih, index, fi, params):
     """ffmpeg reads the file as it downloads and emits fragmented MP4: plays almost anything in any browser."""
-    ff = shutil.which("ffmpeg")
+    ff = te.find_ffmpeg()
     if not ff:
         return h._json({"error": "Compatibility mode needs ffmpeg on the server.", "code": "no_ffmpeg"}, 501)
     try:

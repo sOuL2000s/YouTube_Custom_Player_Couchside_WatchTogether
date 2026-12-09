@@ -445,5 +445,25 @@ class TorrentEngine:
 ENGINE = TorrentEngine()
 
 
+_FF = []
+
+
+def find_ffmpeg():
+    """System ffmpeg if present, else the static binary shipped by the `imageio-ffmpeg` package (so no install step is needed)."""
+    if _FF:
+        return _FF[0]
+    path = os.environ.get("FFMPEG_BIN") or shutil.which("ffmpeg")
+    if not path:
+        try:
+            import imageio_ffmpeg
+            path = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            path = None
+    if path and not os.path.exists(path):
+        path = None
+    _FF.append(path)
+    return path
+
+
 def status():
-    return {"available": AVAILABLE, "ffmpeg": bool(shutil.which("ffmpeg")), "dir": ENGINE.save_dir if AVAILABLE else None}
+    return {"available": AVAILABLE, "ffmpeg": bool(find_ffmpeg()), "dir": ENGINE.save_dir if AVAILABLE else None}
