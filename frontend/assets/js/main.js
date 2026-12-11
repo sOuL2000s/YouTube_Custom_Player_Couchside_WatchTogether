@@ -35,11 +35,12 @@ function renderRoute(r) {
   closeMenu();
   cleanup?.();
   cleanup = null;
-  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch') || (r.name === 'spotify' && r.segs[1] === 'play');     // a torrent / Spotify player page behaves like a watch page
+  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch') ; // a torrent player page behaves like a watch page
   S.ui.route = watching ? 'watch' : r.name;
   if (watching) S.ui.pip = false;                    // opening a watch page always shows the full player
   else { S.ui.pip = !!(S.current?.id || S.native); S.ui.lastPage = r.path || '/'; }   // where the miniplayer sends you back to
-  const mode = r.name === 'torrents' ? 'torrent' : r.name === 'spotify' ? 'spotify' : 'yt';
+  const musicWatch = r.name === 'watch' && !!S.current?.music && S.current.id === r.params.v;      // a song's player page keeps you in Music mode
+  const mode = r.name === 'torrents' ? 'torrent' : r.name === 'music' || musicWatch ? 'music' : 'yt';
   if (mode !== S.ui.mode) { S.ui.mode = mode; emit('mode', S.ui.mode); }
   if (S.settings.mode !== mode) saveSettings({ mode });
   document.body.dataset.mode = S.ui.mode;
@@ -57,10 +58,10 @@ function renderRoute(r) {
     $('#view').append(h('div', { class: 'error-box' }, icon('alert', 40), h('h3', null, 'Something broke on this page'), h('p', null, String(err.message || err)), h('button', { class: 'btn btn-primary', onClick: () => location.reload() }, 'Reload')));
   }
   if (r.name === 'torrents' && r.segs[1] === 'search') setSearchText(r.segs.slice(2).join('/'));
-  else if (r.name === 'spotify') setSearchText(r.segs[1] === 'search' ? r.segs.slice(2).join('/') : '');
+  else if (r.name === 'music') setSearchText(r.segs[1] === 'search' ? r.segs.slice(2).join('/') : '');
   else if (r.name !== 'results') setSearchText('');
   else setSearchText(r.params.q || '');
-  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', spotify: 'Spotify – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
+  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', music: 'Music – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   window.scrollTo(0, 0);
   requestAnimationFrame(syncShell);

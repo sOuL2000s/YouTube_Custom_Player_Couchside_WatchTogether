@@ -12,7 +12,6 @@ import { S, on, emit, saveSettings, normItem } from './state.js';
 import { apiPost } from './api.js';
 import { toast } from './toast.js';
 import { chip, videoCard, videoRow, skeletonGrid, errorBox, emptyState } from './ui.js';
-import * as spot from './spotify.js';
 
 const KEY = 'ytp.taste';
 const HALF_LIFE = 30 * 86400000;
@@ -57,16 +56,17 @@ export function tokens(text) {
 const isYt = (it) => it && (it.kind === 'video' || !it.kind) && typeof it.id === 'string' && it.id.length === 11;
 const chKey = (it) => it.channel_id || (it.channel ? `n:${it.channel.trim().toLowerCase()}` : null);
 
+/** Artists of a song: "A, B" -> ["A", "B"]; only the first one has a known YouTube Music id. */
 function artistsOf(it) {
-  const list = it?.spotify?.artists?.length ? it.spotify.artists : String(it?.channel || '').split(',').map((s) => s.trim());
-  return list.filter(Boolean).slice(0, 3);
+  return String(it?.channel || '').split(/,|&/).map((s) => s.trim()).filter(Boolean).slice(0, 3);
 }
+const artistKey = (name, id) => id || String(name || '').trim().toLowerCase();
 
 /** Apply a signal about one item. `strength` scales it (1 = a normal listen). */
 function learn(it, strength, t = now()) {
   if (!it) return;
-  if (it.kind === 'spotify') {
-    artistsOf(it).forEach((a, i) => bump(T.artists, a.toLowerCase(), strength * (i ? 0.4 : 1), { name: a }, t));
+  if (it.music) {                                                // a song: it teaches us about the artist (not the video feed)
+    artistsOf(it).forEach((a, i) => bump(T.artists, artistKey(a, i ? null : it.artistId), strength * (i ? 0.4 : 1), { name: a, id: i ? null : it.artistId || null }, t));
     return;
   }
   if (!isYt(it)) return;
@@ -87,7 +87,9 @@ function endSession() {
   if (s.counted) {
     const finished = frac >= 0.8 || (dur === 0 && s.watched > 120);
     learn(s.item, finished ? 2.5 : frac >= 0.4 ? 1.2 : 0.4);
-  } else if (s.watched < 8 && now() - s.startedAt < 45000 && s.item.kind !== 'spotify') {
+  } else if (s.watched < 8 && now() - s.startedAt < 45000 && s.item.music) {
+    artistsOf(s.item).slice(0, 1).forEach((a) => bump(T.artists, artistKey(a, s.item.artistId), -0.8, { name: a, id: s.item.artistId || null }));
+  } else if (s.watched < 8 && now() - s.startedAt < 45000) {
     const k = chKey(s.item);
     if (k) bump(T.ch, k, -0.8, { id: s.item.channel_id || null, name: s.item.channel || '' });       // dropped within seconds
   }
@@ -166,7 +168,7 @@ export function setInterest(id, on_) {
   save();
   emit('taste');
 }
-export function resetTaste() { T = { ...blank(), seeded: true }; sess = null; save(); try { localStorage.removeItem('ytp.foryou'); } catch { /* ignore */ } memo = null; emit('taste'); }
+export function resetTaste() { T = { ...blank(), seeded: true }; sess = null; save(); try { localStorage.removeItem('ytp.foryou'); localStorage.removeItem('ytp.musicforyou'); } catch { /* ignore */ } memo = null; emit('taste'); }
 export function notInterested(item) {
   T.dismissed[item.id] = now();
   const k = chKey(item);
@@ -186,7 +188,7 @@ export function blockChannel(item) {
 export function summary() {
   const t = now();
   const top = (map, n) => Object.entries(map).map(([k, e]) => ({ k, e, w: fade(e, t) })).filter((x) => x.w > 0.15).sort((a, b) => b.w - a.w).slice(0, n);
-  const seeds = S.history.filter((i) => isYt(i) && t - (i.at || 0) < 21 * 86400000).slice(0, 5).map((i) => ({ id: i.id, title: i.title, channel: i.channel }));
+  const seeds = S.history.filter((i) => isYt(i) && !i.music && t - (i.at || 0) < 21 * 86400000).slice(0, 5).map((i) => ({ id: i.id, title: i.title, channel: i.channel }));
   const blocked = Object.values(T.blocked).flatMap((b) => [b.name, b.id]).filter(Boolean);
   return {
     channels: top(T.ch, 12).map((x) => ({ id: x.e.id || null, name: x.e.name || '', w: +x.w.toFixed(2) })),
@@ -199,7 +201,49 @@ export function summary() {
   };
 }
 
-export const topArtists = (n = 3) => Object.values(T.artists).map((e) => ({ name: e.name, w: fade(e) })).filter((x) => x.w > 0.5).sort((a, b) => b.w - a.w).slice(0, n);
+/** Your most listened-to artists (merged by name, so an artist known by id and by name counts once). */
+export function topArtists(n = 3) {
+  const byName = new Map();
+  for (const e of Object.values(T.artists)) {
+    const w = fade(e);
+    if (w <= 0.3 || !e.name) continue;
+    const k = e.name.toLowerCase();
+    const cur = byName.get(k);
+    if (!cur) byName.set(k, { name: e.name, id: e.id || null, w });
+    else { cur.w = Math.max(cur.w, w); cur.id = cur.id || e.id || null; }
+  }
+  return [...byName.values()].sort((a, b) => b.w - a.w).slice(0, n);
+}
+
+/** What the music feed sends to POST /api/music/foryou: the same privacy model as the video feed. */
+export function musicSummary() {
+  const t = now();
+  const music = S.history.filter((i) => i.music);
+  const blocked = Object.values(T.blocked).filter((b) => b.artist).flatMap((b) => [b.name, b.id]).filter(Boolean);
+  return {
+    artists: topArtists(12).map((a) => ({ id: a.id, name: a.name, w: +a.w.toFixed(2) })),
+    seeds: music.filter((i) => t - (i.at || 0) < 21 * 86400000).slice(0, 4).map((i) => ({ id: i.id, title: i.title, channel: i.channel })),
+    seen: music.slice(0, 300).map((i) => i.id),
+    dismissed: Object.entries(T.dismissed).filter(([, ts]) => t - ts < 90 * 86400000).map(([id]) => id).slice(0, 150),
+    blocked_artists: blocked.slice(0, 100),
+    plays: T.plays,
+  };
+}
+export function dismissSong(item) {
+  T.dismissed[item.id] = now();
+  artistsOf(item).slice(0, 1).forEach((a) => bump(T.artists, artistKey(a, item.artistId), -3, { name: a, id: item.artistId || null }));
+  save();
+}
+export function blockArtist(item) {
+  const name = artistsOf(item)[0];
+  if (!name) return;
+  T.blocked[`a:${name.toLowerCase()}`] = { name, id: item.artistId || null, t: now(), artist: true };
+  Object.keys(T.artists).forEach((k) => { if ((T.artists[k].name || '').toLowerCase() === name.toLowerCase()) delete T.artists[k]; });
+  save();
+}
+export function unblockArtist(item) { const name = artistsOf(item)[0]; if (name) { delete T.blocked[`a:${name.toLowerCase()}`]; save(); } }
+export function undismissSong(id) { delete T.dismissed[id]; save(); }
+export const musicPlays = () => Object.keys(T.artists).length;
 
 // ----------------------------------------------------------------- the feed --
 let memo = null;                                               // { at, items } for this visit
@@ -286,29 +330,4 @@ export function renderForYouFeed(container) {
   paint();
   const off = on('taste', () => { if (!dead) paintControls(); });
   return () => { dead = true; clearTimeout(refreshTimer); off && off(); };
-}
-
-// ------------------------------------------------------------- Spotify shelf --
-/** "Made for you" on the Spotify home: top songs of the artists you listen to most (needs Spotify credentials on the server). */
-export async function renderForYouShelf(container, { alive = () => true } = {}) {
-  if (!T.on) return;
-  const artists = topArtists(2);
-  if (!artists.length) return;
-  const st = await spot.spotifyStatus();
-  if (!st.configured || !alive()) return;
-  const wrap = h('section', { class: 'bt-section' }, h('h2', null, 'Made for you'));
-  const shelves = [];
-  for (const a of artists) {
-    try {
-      const { item } = await spot.spArtist(a.name);
-      if (!item || !alive()) continue;
-      const { items } = await spot.spCollection(item.id);
-      if (!items?.length || !alive()) continue;
-      shelves.push(h('div', null, h('div', { class: 'muted small fy-shelf-title' }, `Because you listen to ${a.name}`),
-        h('div', { class: 'rows' }, items.slice(0, 5).map((i) => videoRow(i, { compact: true })))));
-    } catch { /* this artist could not be found: skip */ }
-  }
-  if (!shelves.length || !alive()) return;
-  wrap.append(...shelves);
-  container.replaceChildren(wrap);
 }

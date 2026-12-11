@@ -7,7 +7,7 @@ export const emit = bus.emit;
 
 const DEFAULT_SETTINGS = {
   autoplay: true, shuffle: false, loop: 'off', volume: 100, muted: false, rate: 1,
-  theme: 'dark', sidebar: true, theater: false, miniHidden: false, mode: 'yt', spotifyVia: 'spotify',
+  theme: 'dark', sidebar: true, theater: false, miniHidden: false, mode: 'yt',
 };
 
 export const S = {
@@ -37,7 +37,7 @@ export function normItem(x) {
     channel_id: x.channel_id || null,
     channel_handle: x.channel_handle || null,
     duration: x.duration ?? null,
-    thumbnail: x.thumbnail || (x.kind === 'torrent' || x.kind === 'spotify' ? '' : thumbFor(id)),
+    thumbnail: x.thumbnail || (x.kind === 'torrent' ? '' : thumbFor(id)),
     view_count: x.view_count ?? null,
     timestamp: x.timestamp ?? null,
     live_status: x.live_status || null,
@@ -48,18 +48,18 @@ export function normItem(x) {
     subscribers: x.subscribers ?? null,
     verified: !!x.verified,
     viewers: x.viewers ?? null,
-    spotify: x.kind === 'spotify' && x.spotify ? { type: x.spotify.type, id: x.spotify.id, artists: x.spotify.artists || [], album: x.spotify.album || '' } : null,
+    music: !!x.music,                       // a song from YouTube Music (square cover art, artist / album links)
+    artistId: x.artist_id || x.artistId || null,
+    album: x.album || null,
     torrent: x.torrent && x.torrent.magnet ? { hash: x.torrent.hash, file: x.torrent.file, magnet: x.torrent.magnet, name: x.torrent.name || '', size: x.torrent.size || 0 } : null,
   };
 }
 
-/** A Spotify track / album / playlist / show. */
-export const isSpotifyItem = (it) => !!it && it.kind === 'spotify';
-
 export const isTorrent = (it) => !!it && (it.kind === 'torrent' || (typeof it.id === 'string' && it.id.startsWith('bt') && !!it.torrent));
 
 const slim = (it) => ({
-  kind: it.kind === 'torrent' || it.kind === 'spotify' ? it.kind : undefined, torrent: it.torrent || undefined, spotify: it.spotify || undefined,
+  kind: it.kind === 'torrent' ? it.kind : undefined, torrent: it.torrent || undefined,
+  music: it.music || undefined, artistId: it.artistId || undefined, album: it.album || undefined,
   id: it.id, title: it.title, channel: it.channel, channel_id: it.channel_id, channel_handle: it.channel_handle,
   duration: it.duration, thumbnail: it.thumbnail, live_status: it.live_status, is_short: it.is_short,
   view_count: it.view_count, timestamp: it.timestamp,

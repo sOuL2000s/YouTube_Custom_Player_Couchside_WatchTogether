@@ -24,7 +24,7 @@
   </div>
   <div id="modeSwitch" class="mode-switch" role="tablist" aria-label="Mode">
     <a id="modeYt" class="mode-tab" role="tab" href="#/" data-mode="yt">YouTube</a>
-    <a id="modeSp" class="mode-tab" role="tab" href="#/spotify" data-mode="spotify">Spotify</a>
+    <a id="modeMu" class="mode-tab" role="tab" href="#/music" data-mode="music">Music</a>
     <a id="modeBt" class="mode-tab" role="tab" href="#/torrents" data-mode="torrent">Torrents</a>
   </div>
   <form id="searchForm" class="search" role="search" autocomplete="off">
@@ -48,12 +48,11 @@
   <a class="nav-item only-torrent" data-route="torrents" href="#/torrents"><span data-icon="search"></span><span class="nav-label">Find torrents</span></a>
   <a class="nav-item only-torrent" data-route="torrents-open" href="#/torrents/open"><span data-icon="link"></span><span class="nav-label">Open magnet / file</span></a>
   <a class="nav-item only-torrent" data-route="torrents-transfers" href="#/torrents/transfers"><span data-icon="download"></span><span class="nav-label">Transfers</span></a>
-  <a class="nav-item only-spotify" data-route="spotify" href="#/spotify"><span data-icon="home"></span><span class="nav-label">Spotify home</span></a>
-  <a class="nav-item only-spotify" data-route="spotify-search" href="#/spotify/search"><span data-icon="search"></span><span class="nav-label">Search Spotify</span></a>
-  <a class="nav-item only-spotify" data-route="spotify-open" href="#/spotify/open"><span data-icon="link"></span><span class="nav-label">Open a Spotify link</span></a>
+  <a class="nav-item only-music" data-route="music" href="#/music"><span data-icon="music"></span><span class="nav-label">Music home</span></a>
+  <a class="nav-item only-music" data-route="music-search" href="#/music/search"><span data-icon="search"></span><span class="nav-label">Search music</span></a>
   <a class="nav-item only-yt" data-route="home" href="#/"><span data-icon="home"></span><span class="nav-label">Home</span></a>
-  <a class="nav-item only-yt" data-route="history" href="#/history"><span data-icon="history"></span><span class="nav-label">History</span></a>
-  <a class="nav-item only-yt" data-route="saved" href="#/saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
+  <a class="nav-item yt-music" data-route="history" href="#/history"><span data-icon="history"></span><span class="nav-label">History</span></a>
+  <a class="nav-item yt-music" data-route="saved" href="#/saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
   <a class="nav-item" id="navQueue" href="#"><span data-icon="queue"></span><span class="nav-label">Queue</span></a>
 </nav>
 
@@ -62,7 +61,6 @@
 <div id="playerShell" class="empty" data-mode="hidden">
   <div class="player-frame">
     <div id="ytHost"></div>
-    <div id="spHost" class="sp-host"></div>
     <video id="h5Video" class="h5-video" playsinline preload="auto" crossorigin="anonymous"></video>
     <div id="playerOverlay" class="player-overlay" hidden></div>
     <button id="miniHit" class="mini-hit" aria-label="Expand player" title="Click to expand"></button>

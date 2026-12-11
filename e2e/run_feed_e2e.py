@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 The personalised "For you" feed end to end: it learns from what is played, shows why, obeys "Not interested",
-can be switched off and reset, and the Spotify home gets a "Made for you" shelf.   python e2e/run_feed_e2e.py
+can be switched off and reset, and the Music home gets a "Made for you" feed of songs built from the artists you play.   python e2e/run_feed_e2e.py
 """
 import argparse, json, os, socket, subprocess, sys, time
 
@@ -10,7 +10,6 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 YT_STUB = open(os.path.join(HERE, "yt_stub.js"), encoding="utf-8").read()
-SP_STUB = open(os.path.join(HERE, "spotify_stub.js"), encoding="utf-8").read()
 ap = argparse.ArgumentParser()
 ap.add_argument("--chrome", default=None)
 ap.add_argument("--headed", action="store_true")
@@ -50,7 +49,6 @@ try:
         u = r.request.url
         if u.startswith(BASE): return r.continue_()
         if "youtube.com/iframe_api" in u: return r.fulfill(body=YT_STUB, content_type="text/javascript")
-        if "open.spotify.com/embed/iframe-api" in u: return r.fulfill(body=SP_STUB, content_type="text/javascript")
         return r.abort()
     ctx.route("**/*", route)
     pg = ctx.new_page()
@@ -131,13 +129,42 @@ try:
     check("Reset taste forgets everything", sm["channels"] == [] and sm["terms"] == [] and sm["dismissed"] == [] and sm["blocked_channels"] == [] and sm["plays"] == 0, sm)
     check("...and the feed works again", wait(lambda: pg.locator("#view .card").count() >= 1, timeout=15))
 
-    print("Spotify 'Made for you'")
-    pg.evaluate("window.__app.playItem({kind:'spotify', id:'sp_track_%s', title:'Song 1', channel:'Band', duration: 300, spotify:{type:'track', id:'%s', artists:['Band']}})" % ("0" * 21 + "1", "0" * 21 + "1"))
+    print("Music 'Made for you'")
+    A1 = "UCartist000000000000000A"
+    mcalls = []
+    pg.on("request", lambda r: mcalls.append(r.post_data) if r.url.endswith("/api/music/foryou") else None)
+    pg.evaluate("window.__app.playItem({id:'mus00000001', title:'Song 1', channel:'Band', artist_id:'%s', music:true, duration: 300})" % A1)
     wait(lambda: pg.evaluate("window.__app.S.ui.state") == 1)
     time.sleep(16.5)
-    check("listening teaches the artist", pg.evaluate("window.__app.taste.then(t => t.topArtists(3).map(a => a.name))") == ["Band"])
-    pg.evaluate("location.hash = '#/spotify'")
-    check("Spotify home gets a Made for you shelf", wait(lambda: "Made for you" in pg.inner_text("#view") and "Because you listen to Band" in pg.inner_text("#view"), timeout=12), pg.inner_text("#view")[:300])
+    tops = pg.evaluate("window.__app.taste.then(t => t.topArtists(3).map(a => a.name))")
+    check("listening to a song teaches the artist", tops[:1] == ["Band"], tops)
+    check("...and not the video feed's channels", not any(c["name"] == "Band" for c in summary()["channels"]), summary()["channels"])
+    pg.evaluate("window.__app.S.queue.splice(0)")
+    pg.evaluate("location.hash = '#/music'")
+    check("the Music home gets a Made for you feed", wait(lambda: "Made for you" in pg.inner_text("#view") and "Because you listen to Band" in pg.inner_text("#view"), timeout=15), pg.inner_text("#view")[:300])
+    sent = json.loads(mcalls[-1])["profile"]
+    check("only a summary is sent", set(sent) == {"artists", "seeds", "seen", "dismissed", "blocked_artists", "plays"} and sent["artists"][0]["id"] == A1, list(sent))
+    check("the song that was just played is not served back first", "mus00000001" in sent["seen"] and not pg.inner_text("#view .rows .row").startswith("1\nSong 1"))
+    check("every song says why it is there", pg.locator("#view .rows .row .fy-reason").count() >= 5)
+    check("new albums and similar artists are offered", wait(lambda: "New from your artists" in pg.inner_text("#view") and "Discover similar artists" in pg.inner_text("#view")), pg.inner_text("#view")[:400])
+    first = pg.locator("#view .rows .row").nth(1)
+    fid = first.get_attribute("data-id")
+    first.hover(); first.locator(".card-more").click()
+    pg.click(".menu-item:has-text('Not interested')")
+    sm = pg.evaluate("window.__app.taste.then(t => t.musicSummary())")
+    check("'Not interested' on a song is remembered", fid in sm["dismissed"], sm["dismissed"])
+    pg.click(".toast-action:has-text('Undo')")
+    check("Undo takes it back", wait(lambda: fid not in pg.evaluate("window.__app.taste.then(t => t.musicSummary().dismissed)")))
+    row = pg.locator("#view .rows .row").nth(2)
+    row.hover(); row.locator(".card-more").click()
+    pg.click(".menu-item:has-text(\"Don't recommend\")")
+    sm = pg.evaluate("window.__app.taste.then(t => t.musicSummary())")
+    check("'Don't recommend this artist' blocks the artist", len(sm["blocked_artists"]) >= 1, sm["blocked_artists"])
+    pg.click(".fy-actions .btn:has-text('Refresh')")
+    blocked = [b.lower() for b in sm["blocked_artists"]]
+    check("a blocked artist never comes back", wait(lambda: all(not any(b in [x.strip().lower() for x in t.split(",")] for b in blocked if not b.startswith("uc")) for t in pg.locator("#view section:has(h2:has-text('Made for you')) .rows .row .row-sub").all_inner_texts()), timeout=15), (blocked, pg.locator("#view section:has(h2:has-text('Made for you')) .rows .row .row-sub").all_inner_texts()[:12]))
+    pg.click(".fy-actions .btn:has-text('Reset')")
+    check("Reset forgets the artists", wait(lambda: pg.evaluate("window.__app.taste.then(t => t.musicSummary().artists.length)") == 0))
 
     check("no JavaScript errors", not errors, errors[:3])
     browser.close()

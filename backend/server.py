@@ -19,6 +19,8 @@ A small, dependency-light API (only ``yt-dlp``) that powers the frontend:
     GET /api/oembed?id=              tiny metadata fallback that never needs yt-dlp
     GET /api/home?topic=&page=       curated home-page shelves (cached, stale-while-revalidate, RSS fallback)
     GET /api/feed?channels=UC..,UC.. latest uploads of many channels (public RSS)
+    GET /api/music/search | home | new | artist | songs | album | playlist   YouTube Music catalogue (see ytmusic.py)
+    POST /api/foryou                 personalised feed from a taste summary (see recommend.py)
     GET /api/room/ice                STUN/TURN servers for voice, video and screen sharing (WebRTC)
 
     Torrent mode (see torrent_api.py / torrent_search.py / torrent_engine.py):
@@ -42,6 +44,8 @@ YT_COOKIES_FILE      path to a cookies.txt file (alternative to YT_COOKIES)
 YT_PROXY             proxy URL passed to yt-dlp, e.g. http://user:pass@host:port
 YT_MAX_CONCURRENCY   max simultaneous yt-dlp extractions (default 6)
 YT_DEBUG             set to 1 to log every request
+MUSIC_REGION         two-letter country for YouTube Music results (default US, e.g. IN)
+.env                 optional file with KEY=value lines (see backend/envfile.py); real environment variables win
 STUN_URLS, TURN_URLS, TURN_SECRET | TURN_USERNAME + TURN_CREDENTIAL   see backend/ice.py (voice/video relay)
 TORRENT_*            torrent engine: TORRENT_DIR, TORRENT_KEY, TORRENT_MAX_ACTIVE, TORRENT_MAX_GB, TORRENT_ENGINE=off ...
 TORRENT_MIRRORS      extra mirror sites, e.g. "1337x=https://my.mirror;tpb=https://apibay.example"
@@ -63,9 +67,12 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import envfile
+envfile.load()                         # optional .env next to the project (real environment variables win)
+
 import feed as feed_mod
 import ice as ice_mod
-import spotify as spotify_mod
+import ytmusic
 import recommend as recommend_mod
 import innertube
 import rooms as rooms_mod
@@ -718,7 +725,7 @@ def int_param(params, name, default, lo, hi):
 def api_ping(_p):
     return {"status": "ok", "message": "server is active", "ytdlp": ytdlp_version(),
             "cookies": bool(COOKIE_FILE), "proxy": bool(PROXY), "watch_together": True,
-            "torrents": torrent_engine.AVAILABLE, "spotify": SPOTIFY.configured(), **ROOMS.stats()}
+            "torrents": torrent_engine.AVAILABLE, "music": True, **ROOMS.stats()}
 
 
 def api_search(p):
@@ -1516,81 +1523,251 @@ def api_room_ice(_p):
 
 
 # --------------------------------------------------------------------------- #
-#  Spotify  (see backend/spotify.py)
+#  YouTube Music  (see backend/ytmusic.py)
+#  Songs are ordinary YouTube videos; this is the catalogue (search, artists, albums). When YouTube Music's own API is
+#  unreachable or changes shape, search / artist pages / "shuffle all" degrade to plain YouTube data instead of failing.
 # --------------------------------------------------------------------------- #
-SPOTIFY = spotify_mod.Spotify()
+MUSIC_REGION = (os.environ.get("MUSIC_REGION") or "US").strip().upper()[:2] or "US"
+MUSIC_CACHE = ytmusic.TTLCache(ttl=600)
 
 
-def _spotify(fn):
+def _music(fn):
     def run(p):
         try:
             return fn(p)
-        except spotify_mod.SpotifyError as exc:
-            raise ApiError(exc.status, exc.code, exc.message) from exc
+        except ytmusic.MusicError as exc:
+            raise ApiError(502, "music_unavailable", f"YouTube Music is not answering right now ({exc})") from exc
     return run
 
 
-def _sp_ref(p):
-    """?id=sp_track_XXXX or ?type=track&id=XXXX or ?url=<link> -> (type, spotify id)."""
-    ref = spotify_mod.split_item_id(p.get("id") or "") or spotify_mod.parse_spotify(p.get("url") or "")
-    if not ref and p.get("type") in spotify_mod.TYPES and spotify_mod.SPOTIFY_ID_RE.match(p.get("id") or ""):
-        ref = (p["type"], p["id"])
-    if not ref:
-        raise ApiError(400, "bad_request", "That is not a Spotify link")
-    return ref
+def _music_song_from_video(v):
+    """A plain YouTube video as a music item (fallback path)."""
+    title = v.get("title") or ""
+    channel = re.sub(r"\s*-\s*Topic$", "", v.get("channel") or "")
+    return {"kind": "video", "id": v["id"], "title": title, "channel": channel, "artist_id": v.get("channel_id"),
+            "album": None, "duration": v.get("duration"), "thumbnail": v.get("thumbnail"), "music": True, "label": "song"}
 
 
-def api_spotify_status(_p):
-    return SPOTIFY.status()
+def api_music_status(_p):
+    return {"enabled": True, "region": MUSIC_REGION}
 
 
-def api_spotify_search(p):
-    types = [t for t in (p.get("types") or "track,album,artist,playlist,show").split(",") if t]
-    return SPOTIFY.search(p.get("q") or "", types, int_param(p, "limit", 12, 1, 30))
-
-
-def api_spotify_resolve(p):
-    typ, sid = _sp_ref(p)
-    return {"item": SPOTIFY.resolve(typ, sid)}
-
-
-def api_spotify_collection(p):
-    typ, sid = _sp_ref(p)
-    return SPOTIFY.collection(typ, sid, int_param(p, "limit", 100, 1, 100))
-
-
-def api_spotify_new(p):
-    return SPOTIFY.new_releases(int_param(p, "limit", 20, 1, 30))
-
-
-def api_spotify_artist(p):
-    it = SPOTIFY.artist_search((p.get("q") or "").strip())
-    return {"item": it}
-
-
-def api_spotify_match(p):
-    """Find the YouTube video for a Spotify track, so it plays in full for everybody (Watch Together included)."""
-    title = (p.get("title") or "").strip()[:150]
-    artists = [a.strip()[:80] for a in (p.get("artists") or "").split(",") if a.strip()][:4]
-    if not title:
-        raise ApiError(400, "bad_request", "Missing title")
+def api_music_search(p):
+    q = (p.get("q") or "").strip()[:200]
+    kind = (p.get("type") or "all").lower()
+    if kind not in ("all", "songs", "videos", "albums", "artists", "playlists"):
+        kind = "all"
+    token = (p.get("token") or "").strip()[:2000] or None
+    if not q:
+        return {"query": "", "items": [], "next": None, "top": None}
+    parsed = parse_input(q)
+    if parsed["type"] in ("video", "playlist", "channel"):          # a pasted YouTube / YouTube Music link
+        return {"query": q, "items": [], "next": None, "top": None, "resolved": parsed}
     try:
-        duration = int(p.get("duration") or 0) or None
-    except ValueError:
-        duration = None
-    track = {"title": title, "artists": artists, "duration": duration}
-    key = ("spmatch", title.lower(), tuple(a.lower() for a in artists), duration)
+        res = MUSIC_CACHE.get(("search", q.lower(), kind, token), lambda: ytmusic.search(q, kind, token, MUSIC_REGION))
+        if not res["items"] and not token:
+            raise ytmusic.MusicError("no results")
+        return {"query": q, **res}
+    except ytmusic.MusicError as exc:
+        if token:
+            raise ApiError(502, "music_unavailable", "YouTube Music is not answering right now") from exc
+    # fallback: ordinary YouTube search, tuned towards songs
+    items = []
+    if kind in ("all", "songs", "videos"):
+        found = api_search({"q": q + (" audio" if kind != "videos" else ""), "size": "20"}).get("items", [])
+        items += [_music_song_from_video(v) for v in found if v["kind"] == "video" and not v.get("is_short")]
+    if kind in ("all", "artists"):
+        chans = api_search({"q": q, "type": "channel", "size": "6"}).get("items", [])
+        items = [{"kind": "artist", "id": c["id"], "title": re.sub(r"\s*-\s*Topic$", "", c.get("title") or c.get("channel") or ""),
+                  "subtitle": "", "thumbnail": c.get("thumbnail")} for c in chans if c["kind"] == "channel"][:4] + items
+    return {"query": q, "items": items, "next": None, "top": None, "degraded": True}
 
-    def produce():
-        q = f"{', '.join(artists[:2])} {title}".strip()
-        found = api_search({"q": q + " audio", "size": "10"}).get("items", [])
-        best = spotify_mod.pick_match(track, found)
-        if not best:
-            found = api_search({"q": q, "size": "10"}).get("items", [])
-            best = spotify_mod.pick_match(track, found)
-        return {"match": best}
 
-    return swr(key, 7 * 86400, produce)
+def api_music_home(_p):
+    try:
+        return MUSIC_CACHE.get(("home",), lambda: ytmusic.home(MUSIC_REGION))
+    except ytmusic.MusicError:
+        found = api_search({"q": "top songs this week", "size": "20"}).get("items", [])
+        return {"sections": [{"title": "Popular right now", "more": None,
+                              "items": [_music_song_from_video(v) for v in found if v["kind"] == "video"]}], "degraded": True}
+
+
+def api_music_new(_p):
+    return MUSIC_CACHE.get(("new",), lambda: ytmusic.new_releases(MUSIC_REGION))
+
+
+def _artist_fallback(ref):
+    """Artist page built from a YouTube channel (the artist's "- Topic" channel works well)."""
+    info = api_channel({"ref": ref, "limit": "50"})
+    name = re.sub(r"\s*-\s*Topic$", "", info.get("title") or "")
+    songs = [_music_song_from_video(v) for v in info.get("items", []) if v["kind"] == "video"]
+    return {"id": ref, "name": name, "description": info.get("description") or "", "subscribers": "", "listeners": "",
+            "thumbnail": info.get("avatar"), "songs": songs[:20], "songs_playlist": None, "albums": [], "albums_more": None,
+            "singles": [], "singles_more": None, "videos": [], "related": [], "playlists": [], "radio": None,
+            "play_video": None, "degraded": True}
+
+
+def api_music_artist(p):
+    bid = (p.get("id") or "").strip()
+    try:
+        return MUSIC_CACHE.get(("artist", bid), lambda: ytmusic.artist(bid, MUSIC_REGION))
+    except ytmusic.MusicError as exc:
+        if re.match(r"^UC[\w-]{22}$", bid):
+            return MUSIC_CACHE.get(("artist-fb", bid), lambda: _artist_fallback(bid))
+        raise ApiError(502, "music_unavailable", f"YouTube Music is not answering right now ({exc})") from exc
+
+
+def api_music_artist_songs(p):
+    """Every song of an artist (for "Shuffle all"); the client shuffles."""
+    bid = (p.get("id") or "").strip()
+    limit = int_param(p, "limit", 400, 20, 1000)
+    try:
+        return MUSIC_CACHE.get(("songs", bid, limit), lambda: ytmusic.artist_songs(bid, MUSIC_REGION, limit))
+    except ytmusic.MusicError as exc:
+        if re.match(r"^UC[\w-]{22}$", bid):
+            info = api_channel({"ref": bid, "limit": "100"})
+            name = re.sub(r"\s*-\s*Topic$", "", info.get("title") or "")
+            songs = [_music_song_from_video(v) for v in info.get("items", []) if v["kind"] == "video"]
+            return {"artist": {"id": bid, "name": name, "thumbnail": info.get("avatar")}, "items": songs, "degraded": True}
+        raise ApiError(502, "music_unavailable", f"YouTube Music is not answering right now ({exc})") from exc
+
+
+def api_music_album(p):
+    return _music(lambda q: MUSIC_CACHE.get(("album", q.get("id")), lambda: ytmusic.album(q.get("id") or "", MUSIC_REGION)))(p)
+
+
+def api_music_playlist(p):
+    lid = (p.get("id") or "").strip()
+    try:
+        return MUSIC_CACHE.get(("pl", lid), lambda: ytmusic.all_playlist_songs(lid, MUSIC_REGION, int_param(p, "limit", 300, 10, 500)))
+    except ytmusic.MusicError:
+        data = api_playlist({"list": lid, "limit": "100"})          # yt-dlp can read it too
+        return {"id": lid, "title": data.get("title"), "channel": data.get("channel"), "thumbnail": data.get("thumbnail"),
+                "items": [_music_song_from_video(v) for v in data.get("items", [])], "next": None, "kind": "mplaylist", "degraded": True}
+
+
+# --------------------------------------------------------------------------- #
+#  Music "Made for you" (see recommend.rank_music): the browser posts a summary of its music taste, we gather songs
+#  from the artists it listens to, similar artists and YouTube Music's radio, rank them and hand back songs, new albums
+#  and artists to explore. Nothing about the person is stored here beyond a 5-minute cache of the candidates.
+# --------------------------------------------------------------------------- #
+def _resolve_artist_id(a):
+    if a.get("id"):
+        return a["id"]
+    try:
+        res = MUSIC_CACHE.get(("search", a["name"].lower(), "artists", None), lambda: ytmusic.search(a["name"], "artists", None, MUSIC_REGION))
+    except ytmusic.MusicError:
+        return None
+    return next((i["id"] for i in res["items"] if i["kind"] == "artist"), None)
+
+
+def _music_gather(profile):
+    from concurrent.futures import ThreadPoolExecutor, wait as fwait
+    top = max((a["w"] for a in profile["artists"]), default=0) or 1
+    result = {"pools": [], "albums": [], "artists": [], "discover": []}
+    lock = threading.Lock()
+
+    def artist_job(a, with_related):
+        weight = a["w"] / top
+        aid = _resolve_artist_id(a)
+        songs, page = [], None
+        if aid:
+            try:
+                page = MUSIC_CACHE.get(("artist", aid), lambda: ytmusic.artist(aid, MUSIC_REGION))
+                songs = page["songs"]
+            except ytmusic.MusicError:
+                page = None
+        if not songs:                                              # YouTube Music not answering: plain YouTube search
+            found = api_search({"q": f"{a['name']} songs", "size": "12"}).get("items", [])
+            songs = [_music_song_from_video(v) for v in found if v["kind"] == "video" and not v.get("is_short")]
+        with lock:
+            result["pools"].append(("artist", a["name"], songs, weight))
+            if page:
+                result["artists"].append({"kind": "artist", "id": aid, "title": page["name"] or a["name"], "subtitle": page.get("subscribers") or "", "thumbnail": page["thumbnail"]})
+                result["albums"].extend((page["albums"] + page["singles"])[:2])
+        if page and with_related:
+            for rel in page["related"][:2]:
+                try:
+                    rp = MUSIC_CACHE.get(("artist", rel["id"]), lambda rid=rel["id"]: ytmusic.artist(rid, MUSIC_REGION))
+                except ytmusic.MusicError:
+                    continue
+                with lock:
+                    result["pools"].append(("related", a["name"], rp["songs"], weight))
+                    result["discover"].append(rel)
+
+    def radio_job(seed):
+        try:
+            r = MUSIC_CACHE.get(("radio", seed["id"]), lambda: ytmusic.radio(seed["id"], MUSIC_REGION))
+            items = r["items"][1:]
+        except ytmusic.MusicError:
+            try:
+                rel = api_related({"id": seed["id"], "title": seed["title"], "uploader": seed["channel"], "limit": "12"}).get("items", [])
+                items = [_music_song_from_video(v) for v in rel if v["kind"] == "video"]
+            except ApiError:
+                return
+        with lock:
+            result["pools"].append(("radio", seed["title"] or seed["channel"], items, 0.6))
+
+    def charts_job():
+        try:
+            for sec in api_music_home({}).get("sections", [])[:3]:
+                with lock:
+                    result["pools"].append(("charts", sec["title"], [i for i in sec["items"] if i["kind"] == "video"], 0.3))
+        except ApiError:
+            pass
+
+    jobs = []
+    for i, a in enumerate(profile["artists"][:5]):
+        jobs.append(lambda a=a, i=i: artist_job(a, i < 3))
+    for seed in profile["seeds"][:2]:
+        jobs.append(lambda seed=seed: radio_job(seed))
+    if recommend_mod.music_is_cold(profile) or not jobs:
+        jobs.append(charts_job)
+    ex = ThreadPoolExecutor(max_workers=min(6, len(jobs)))
+    futs = [ex.submit(j) for j in jobs]
+    done, _pending = fwait(futs, timeout=FORYOU_BUDGET)
+    for f in done:
+        try:
+            f.result()
+        except Exception as exc:                                    # one failing source must not sink the feed
+            print(f"[music foryou] job failed: {type(exc).__name__}: {exc}")
+    ex.shutdown(wait=False)
+    with lock:
+        return {k: (list(v)) for k, v in result.items()}
+
+
+def api_music_foryou(body):
+    profile = recommend_mod.clean_music_profile((body or {}).get("profile"))
+    limit = max(6, min(48, int((body or {}).get("limit") or 30)))
+    gathered = swr(("mforyou", recommend_mod.music_key(profile)), 300, lambda: _music_gather(profile))
+    pools = gathered["pools"]
+    if not any(items for _, _, items, _ in pools):
+        raise ApiError(502, "empty", "Could not gather any songs right now")
+    songs = recommend_mod.rank_music(profile, pools, limit=limit)
+    blocked = set(profile["blocked_artists"])
+    own = {a["id"] for a in gathered["artists"]}
+    seen_albums, albums = set(), []
+    for al in gathered["albums"]:
+        if al["id"] not in seen_albums and (al.get("channel") or "").lower() not in blocked:
+            seen_albums.add(al["id"])
+            albums.append(al)
+    discover = []
+    for a in gathered["discover"]:
+        if a["id"] not in own and a["id"] not in {d["id"] for d in discover} and a["title"].lower() not in blocked:
+            discover.append(a)
+    return {"songs": songs, "albums": albums[:12], "artists": gathered["artists"][:10], "discover": discover[:10],
+            "cold": recommend_mod.music_is_cold(profile)}
+
+
+def api_music_radio(p):
+    vid = (p.get("id") or "").strip()
+    try:
+        return MUSIC_CACHE.get(("radio", vid), lambda: ytmusic.radio(vid, MUSIC_REGION))
+    except ytmusic.MusicError as exc:
+        if not VIDEO_ID_RE.match(vid):
+            raise ApiError(400, "bad_request", "That is not a song id") from exc
+        rel = api_related({"id": vid, "limit": "20"}).get("items", [])
+        return {"items": [_music_song_from_video(v) for v in rel if v["kind"] == "video"], "degraded": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -1641,10 +1818,9 @@ def api_foryou(body):
 
 ROUTES = {
     "/api/room/ice": api_room_ice,
-    "/api/spotify/status": api_spotify_status, "/api/spotify/search": _spotify(api_spotify_search),
-    "/api/spotify/resolve": _spotify(api_spotify_resolve), "/api/spotify/collection": _spotify(api_spotify_collection),
-    "/api/spotify/new": _spotify(api_spotify_new), "/api/spotify/artist": _spotify(api_spotify_artist),
-    "/api/spotify/match": api_spotify_match,
+    "/api/music/status": api_music_status, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
+    "/api/music/new": _music(api_music_new), "/api/music/artist": api_music_artist, "/api/music/songs": api_music_artist_songs,
+    "/api/music/album": api_music_album, "/api/music/playlist": api_music_playlist, "/api/music/radio": api_music_radio,
     "/api/home": api_home, "/api/feed": api_feed,
     "/api/ping": api_ping, "/api/health": api_ping, "/api/search": api_search,
     "/api/suggest": api_suggest, "/api/refine": api_refine, "/api/video": api_video,
@@ -1680,7 +1856,7 @@ POST_ROUTES = {
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
     "/api/room/leave": lambda b: ROOMS.leave(b),
-    "/api/foryou": api_foryou,
+    "/api/foryou": api_foryou, "/api/music/foryou": api_music_foryou,
 }
 
 

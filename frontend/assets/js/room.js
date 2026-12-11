@@ -452,7 +452,7 @@ function slimItem(it) {
     by: it.by || '', by_mid: it.by_mid || null,        // who queued it (the server sets this itself for new items)
     played: !!it.played,
     ...(it.kind === 'torrent' && it.torrent ? { kind: 'torrent', torrent: it.torrent } : {}),   // everybody adds the magnet to their own client
-    ...(it.kind === 'spotify' && it.spotify ? { kind: 'spotify', spotify: it.spotify } : {}),     // everybody plays it in their own Spotify embed
+    ...(it.music ? { music: true } : {}),
   };
 }
 

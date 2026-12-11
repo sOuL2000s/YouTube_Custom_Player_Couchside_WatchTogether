@@ -224,3 +224,154 @@ def rank(profile, pools, now, limit=30, explore_every=7):
             continue
         take(entry)
     return out
+
+
+# --------------------------------------------------------------------------- #
+#  Music feed ("Made for you" on the Music home)
+#
+#  Same privacy model as above: the browser keeps the taste profile and posts a short summary (top artists with their
+#  YouTube Music ids, a few recent songs, ids to skip). Candidates are gathered in server.py:
+#    "artist"  - top songs of the artists you listen to most        "related" - songs of artists *similar* to them
+#    "radio"   - YouTube Music's automatic radio for songs you played lately      "charts" - what's popular (cold start)
+# --------------------------------------------------------------------------- #
+MAX_ARTISTS = 12
+ARTIST_ID_RE = re.compile(r"^(?:UC[A-Za-z0-9_-]{20,30}|MPLA[A-Za-z0-9_-]{8,40})$")
+
+
+def clean_music_profile(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    artists = []
+    for a in (raw.get("artists") or [])[:MAX_ARTISTS * 2]:
+        if not isinstance(a, dict):
+            continue
+        aid = a.get("id") if isinstance(a.get("id"), str) and ARTIST_ID_RE.match(a["id"]) else None
+        name = _s(a.get("name"), 80)
+        w = _num(a.get("w"), 0, 1000)
+        if (aid or name) and w > 0:
+            artists.append({"id": aid, "name": name, "w": w})
+    artists = sorted(artists, key=lambda a: -a["w"])[:MAX_ARTISTS]
+    seeds = [{"id": s["id"], "title": _s(s.get("title"), 120), "channel": _s(s.get("channel"), 80)}
+             for s in (raw.get("seeds") or [])[:MAX_SEEDS] if isinstance(s, dict) and isinstance(s.get("id"), str) and VIDEO_ID_RE.match(s["id"])]
+
+    def ids(key, cap):
+        return [i for i in (raw.get(key) or [])[:cap] if isinstance(i, str) and VIDEO_ID_RE.match(i)]
+
+    blocked = [_s(x, 80).lower() for x in (raw.get("blocked_artists") or [])[:MAX_BLOCKED] if _s(x, 80)]
+    return {"artists": artists, "seeds": seeds, "seen": ids("seen", MAX_SEEN), "dismissed": ids("dismissed", MAX_BLOCKED),
+            "blocked_artists": blocked, "plays": int(_num(raw.get("plays"), 0, 1e7))}
+
+
+def music_key(profile):
+    core = {"artists": [{"id": a["id"], "name": a["name"].lower(), "w": round(a["w"], 0)} for a in profile["artists"]],
+            "seeds": [s["id"] for s in profile["seeds"]], "blocked": profile["blocked_artists"]}
+    return hashlib.sha1(json.dumps(core, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def music_is_cold(profile):
+    return not profile["artists"] and not profile["seeds"]
+
+
+def _artist_names(cand):
+    return [a.strip().lower() for a in re.split(r",|&", cand.get("channel") or "") if a.strip()]
+
+
+def music_blocked(profile, cand):
+    if cand.get("id") in profile["dismissed"]:
+        return True
+    names = _artist_names(cand)
+    aid = (cand.get("artist_id") or "").lower()
+    return any(n in profile["blocked_artists"] for n in names) or bool(aid and aid in profile["blocked_artists"])
+
+
+def _artist_match(profile, cand):
+    names, aid = _artist_names(cand), cand.get("artist_id")
+    for a in profile["artists"]:
+        if (aid and a["id"] == aid) or (a["name"] and a["name"].lower() in names):
+            return a
+    return None
+
+
+def rank_music(profile, pools, limit=30, explore_every=6):
+    """pools: [(source, hint, [song, ...], weight 0..1), ...] -> up to ``limit`` songs, each with a "reason".
+
+    * the same song from several sources keeps its best score; dismissed songs and blocked artists never appear
+    * songs you already listened to to the end of your history come last, not first
+    * at most 3 songs per artist in the list and never two in a row from the same artist
+    * every ``explore_every``-th slot goes to an artist you do not listen to yet ("Fans of X also like")
+    """
+    top = max((a["w"] for a in profile["artists"]), default=0) or 1
+    best = {}
+    for source, hint, items, weight in pools:
+        n = max(1, len(items or []))
+        for idx, cand in enumerate(items or []):
+            if not isinstance(cand, dict) or cand.get("kind", "video") != "video":
+                continue
+            vid = cand.get("id")
+            if not isinstance(vid, str) or not VIDEO_ID_RE.match(vid) or music_blocked(profile, cand):
+                continue
+            order = 1.0 - idx / n                               # earlier in a list = the better song
+            known = _artist_match(profile, cand)
+            if source == "artist":
+                sc = 2.0 + 3.0 * (weight ** 0.7) + 0.6 * order
+                reason = f"Because you listen to {cand.get('channel') or hint}"
+            elif source == "radio":
+                sc = 1.8 + 0.8 * order + (1.5 * (known["w"] / top) ** 0.7 if known else 0.0)
+                reason = f"More like “{(hint or '')[:40]}”"
+            elif source == "related":
+                sc = 1.0 + 1.2 * weight + 0.5 * order
+                reason = f"Fans of {hint} also like this" if hint else "Something different"
+            else:
+                sc = 0.5 + 0.5 * order
+                reason = "Popular right now"
+            if vid in profile["seen"]:
+                sc -= 6.0
+            if vid not in best or sc > best[vid][0]:
+                best[vid] = (sc, reason, cand, known is not None)
+    ordered = sorted(best.values(), key=lambda x: -x[0])
+    fresh = [x for x in ordered if x[2]["id"] not in profile["seen"]]
+    pool = fresh if len(fresh) >= min(limit, 10) else ordered
+    explore = [x for x in pool if not x[3]]
+    out, per, used = [], {}, set()
+
+    def key(c):
+        return (c.get("artist_id") or c.get("channel") or "").lower()
+
+    def take(entry, reason=None):
+        item = dict(entry[2])
+        item["reason"] = reason or entry[1]
+        item["rscore"] = round(entry[0], 2)
+        out.append(item)
+        used.add(item["id"])
+        per[key(item)] = per.get(key(item), 0) + 1
+
+    deferred = []
+    for entry in pool:
+        if len(out) >= limit:
+            break
+        if entry[2]["id"] in used:
+            continue
+        if len(out) % explore_every == explore_every - 1:
+            ex = next((e for e in explore if e[2]["id"] not in used and per.get(key(e[2]), 0) < 2 and (not out or key(out[-1]) != key(e[2]))), None)
+            if ex:
+                take(ex)
+                continue
+        k = key(entry[2])
+        if per.get(k, 0) >= 3 or (out and key(out[-1]) == k):
+            deferred.append(entry)
+            continue
+        take(entry)
+    while deferred and len(out) < limit:                    # keep interleaving what was held back, one pass at a time
+        progressed, rest = False, []
+        for entry in deferred:
+            k = key(entry[2])
+            if len(out) >= limit or entry[2]["id"] in used or per.get(k, 0) >= 5:
+                continue
+            if out and key(out[-1]) == k:
+                rest.append(entry)
+                continue
+            take(entry)
+            progressed = True
+        deferred = rest
+        if not progressed:
+            break
+    return out

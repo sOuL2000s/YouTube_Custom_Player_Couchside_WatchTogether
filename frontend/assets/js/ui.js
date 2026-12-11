@@ -5,7 +5,6 @@ import { navigate } from './router.js';
 import { href, routes } from './parse.js';
 import { playItem, enqueue, openOnYouTube } from './player.js';
 import { toast } from './toast.js';
-import { splitId as spSplit, openUrl as spOpenUrl, isCollection as spIsCollection } from './spotify.js';
 
 // ------------------------------------------------------------------ pieces --
 export function avatar(name, src, size = 36) {
@@ -26,15 +25,17 @@ export function thumb(item, { badge = true } = {}) {
       h('span', { class: 'badge' }, item.torrent?.size ? fmtSize(item.torrent.size) : 'torrent'));
     return wrap;
   }
-  if (item.kind === 'spotify') {                         // album / playlist art is square: show all of it on a dark tile
-    const type = spSplit(item.id)?.type || 'track';
-    wrap.classList.add('thumb-sp');
+  if (item.music || item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist') {     // cover art is square: show all of it on a dark tile
+    wrap.classList.add('thumb-music');
+    if (item.kind === 'artist') wrap.classList.add('thumb-artist');
     if (item.thumbnail) {
       const art = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail });
-      art.addEventListener('error', () => art.remove());
+      art.addEventListener('error', () => { if (item.music && item.id && art.dataset.fb !== '1') { art.dataset.fb = '1'; art.src = thumbFor(item.id); } else art.remove(); });
       wrap.append(art);
-    } else wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.title)} 55% 30%),#121212)` }, icon('music', 30)));
-    wrap.append(h('span', { class: `badge${badge && item.duration ? '' : ' badge-list'}` }, badge && item.duration ? fmtDuration(item.duration) : type === 'track' ? 'Song' : type[0].toUpperCase() + type.slice(1)));
+    } else wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.title)} 55% 30%),#121212)` }, icon(item.kind === 'artist' ? 'user' : 'music', 30)));
+    if (item.kind === 'video' && badge && item.duration) wrap.append(h('span', { class: 'badge' }, fmtDuration(item.duration)));
+    else if (item.kind === 'album') wrap.append(h('span', { class: 'badge badge-list' }, item.type || 'Album'));
+    else if (item.kind === 'mplaylist') wrap.append(h('span', { class: 'badge badge-list' }, icon('playlist', 14), 'Playlist'));
     return wrap;
   }
   const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail || (item.id ? thumbFor(item.id) : '') });
@@ -57,6 +58,10 @@ export function thumb(item, { badge = true } = {}) {
 
 export function metaLine(item) {
   const bits = [];
+  if (item.kind === 'artist') return item.subtitle || 'Artist';
+  if (item.kind === 'album') return [item.year, item.type && item.type !== 'Album' ? item.type : ''].filter(Boolean).join(' • ');
+  if (item.kind === 'mplaylist') return item.subtitle || '';
+  if (item.music) return item.album || '';
   if (item.live_status === 'is_live' && item.viewers != null) bits.push(`${fmtViews(item.viewers).replace('views', 'watching').replace('view', 'watching')}`);
   else if (item.view_count != null) bits.push(fmtViews(item.view_count));
   const when = item.timestamp ? timeAgo(item.timestamp) : '';
@@ -77,7 +82,7 @@ const fmtSize = (n) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; n =
 
 function openItem(item, { ctx = null } = {}) {
   if (item.kind === 'torrent') { playItem(item); return navigate(itemHref(item)); }
-  if (item.kind === 'spotify') { if (!spIsCollection(item)) playItem(item); return navigate(itemHref(item)); }
+  if (item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist') return navigate(itemHref(item));
   if (item.kind === 'playlist') return navigate(href(routes.playlist(item.id)));
   if (item.kind === 'channel') return navigate(href(routes.channel(item.handle || item.id)));
   playItem(item);
@@ -85,7 +90,9 @@ function openItem(item, { ctx = null } = {}) {
 }
 
 export function itemHref(item) {
-  if (item.kind === 'spotify') { const p = spSplit(item.id); return p && spIsCollection(item) ? href(routes.spotify('c', p.type, p.id)) : href(routes.spotify('play', item.id)); }
+  if (item.kind === 'artist') return href(routes.music('artist', item.id));
+  if (item.kind === 'album') return href(routes.music('album', item.id));
+  if (item.kind === 'mplaylist') return href(routes.music('playlist', item.id));
   if (item.kind === 'torrent' && item.torrent) return href(routes.torrents('watch', item.torrent.hash, item.torrent.file));
   if (item.kind === 'playlist') return href(routes.playlist(item.id));
   if (item.kind === 'channel') return href(routes.channel(item.handle || item.id));
@@ -144,19 +151,21 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     ];
   }
   if (item.kind === 'channel') return [];
-  if (item.kind === 'spotify') {
-    const p = spSplit(item.id);
-    const single = p && !spIsCollection(item);
+  if (item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist') {
+    return [{ icon: 'playlist', label: 'Open', onClick: () => navigate(itemHref(item)) }];
+  }
+  if (item.music) {
     return [
-      single && { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
+      { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
       { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
-      single && p.type === 'track' && { icon: 'play', label: 'Play full song via YouTube', onClick: () => { playItem(item, { via: 'youtube', force: true }); navigate(href(routes.spotify('play', item.id))); } },
-      !single && { icon: 'playlist', label: 'Open', onClick: () => navigate(itemHref(item)) },
+      item.artistId && { icon: 'user', label: 'Go to artist', onClick: () => navigate(href(routes.music('artist', item.artistId))) },
+      { icon: isSaved(item.id) ? 'bookmarkFill' : 'bookmark', label: isSaved(item.id) ? 'Remove from Saved' : 'Save for later', onClick: () => { const on = toggleSaved(item); toast(on ? 'Saved' : 'Removed from Saved'); } },
       '-',
-      { icon: 'link', label: 'Copy Spotify link', onClick: () => copyText(spOpenUrl(item.id)).then(() => toast('Link copied')) },
-      { icon: 'external', label: 'Open in Spotify', onClick: () => window.open(spOpenUrl(item.id), '_blank', 'noopener') },
+      { icon: 'link', label: 'Copy link', onClick: () => copyText(`https://music.youtube.com/watch?v=${item.id}`).then(() => toast('Link copied')) },
+      { icon: 'external', label: 'Open in YouTube Music', onClick: () => window.open(`https://music.youtube.com/watch?v=${item.id}`, '_blank', 'noopener') },
       inHistory && '-',
       inHistory && { icon: 'trash', label: 'Remove from history', onClick: () => { removeHistory(item.id); emit('history'); } },
+      ...(extraEntries || []),
     ];
   }
   if (item.kind === 'torrent') {
@@ -190,9 +199,11 @@ function moreBtn(item, opts) {
 // ------------------------------------------------------------------ cards --
 /** Grid card (home, channel, playlist grids). */
 export function videoCard(item, opts = {}) {
-  const channelLink = item.channel_id || item.channel_handle
-    ? href(routes.channel(item.channel_handle || item.channel_id)) : null;
-  return h('article', { class: `card${item.kind === 'playlist' ? ' card-playlist' : ''}` },
+  const channelLink = item.music ? (item.artistId ? href(routes.music('artist', item.artistId)) : null)
+    : item.channel_id || item.channel_handle ? href(routes.channel(item.channel_handle || item.channel_id)) : null;
+  const plain = item.music || item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist';
+  if (plain) opts = { ...opts, showAvatar: false };
+  return h('article', { class: `card${item.kind === 'playlist' ? ' card-playlist' : ''}${plain ? ' card-music' : ''}` },
     link(item, 'card-thumb', thumb(item), opts.progress != null && h('div', { class: 'progress-bar' }, h('i', { style: `width:${Math.round(opts.progress * 100)}%` }))),
     h('div', { class: 'card-body' },
       opts.showAvatar !== false && item.kind !== 'playlist' && (channelLink
@@ -214,7 +225,9 @@ export function videoRow(item, opts = {}) {
     link(item, 'row-thumb', thumb(item)),
     h('div', { class: 'row-text' },
       link(item, 'row-title', item.title || 'Untitled'),
-      item.channel && h('div', { class: 'row-sub' }, item.channel),
+      item.channel && (item.music && item.artistId
+        ? h('div', { class: 'row-sub' }, h('a', { href: href(routes.music('artist', item.artistId)), onClick: (e) => { e.preventDefault(); e.stopPropagation(); navigate(href(routes.music('artist', item.artistId))); } }, item.channel))
+        : h('div', { class: 'row-sub' }, item.channel)),
       metaLine(item) && h('div', { class: 'row-sub' }, metaLine(item)),
       !compact && item.description && h('div', { class: 'row-desc' }, item.description)),
     actions || moreBtn(item, opts));

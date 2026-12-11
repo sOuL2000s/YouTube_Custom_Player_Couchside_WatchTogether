@@ -26,41 +26,63 @@ def _fake_feed(channel_id):
 server.FEEDS.set_fetch(_fake_feed)
 
 
-def _fake_spotify():
-    """Offline stand-in for Spotify's Web API + oEmbed (SPOTIFY_MOCK=off leaves the server without credentials)."""
-    import spotify
-    def sid(n):
-        return ("%022d" % n)
-    img = [{"url": "https://i.scdn.co/image/fake", "width": 300}]
-    def track(n, name="Song", artist="Band"):
-        return {"type": "track", "id": sid(n), "name": f"{name} {n}", "duration_ms": 200000 + n * 1000, "artists": [{"name": artist}],
-                "album": {"name": "Record", "images": img}, "external_ids": {"isrc": "X"}}
-    album_tracks = [track(i, "Album song") for i in (11, 12, 13)]
-    album = {"type": "album", "id": sid(100), "name": "The Record", "artists": [{"name": "Band"}], "images": img, "total_tracks": 3,
-             "tracks": {"items": album_tracks}}
-    artist = {"type": "artist", "id": sid(300), "name": "Band", "images": img, "genres": ["indie"]}
-    def fetch(url, method="GET", headers=None, body=None, timeout=8):
-        if "top-tracks" in url:
-            return {"tracks": [track(21, "Top"), track(22, "Top")]}
-        if "/artists/" in url:
-            return artist
-        if "oembed" in url:
-            return {"title": "Pasted thing", "thumbnail_url": "https://i.scdn.co/image/fake"}
-        if "/api/token" in url:
-            return {"access_token": "T", "expires_in": 3600}
-        if "/search" in url:
-            return {"tracks": {"items": [track(1), track(2)]}, "albums": {"items": [album]}, "artists": {"items": [artist]},
-                    "playlists": {"items": []}, "shows": {"items": []}, "episodes": {"items": []}}
-        if "/albums/" in url:
-            return album
-        if "/tracks/" in url:
-            return track(int(url.split("/tracks/")[1].split("?")[0][-6:] or 1))
-        if "new-releases" in url:
-            return {"albums": {"items": [album]}}
-        raise spotify.SpotifyError(404, "spotify_http", "nope")
-    env = {} if os.environ.get("SPOTIFY_MOCK") == "off" else {"SPOTIFY_CLIENT_ID": "x", "SPOTIFY_CLIENT_SECRET": "y"}
-    server.SPOTIFY = spotify.Spotify(env=env, fetch=fetch)
+def _fake_music():
+    """Offline stand-in for YouTube Music's web API (MUSIC_MOCK=off makes it fail, to exercise the fallbacks)."""
+    import ytmusic
+    import test_ytmusic as T
+    A1, A2 = "UCartist000000000000000A", "UCartist2000000000000000B"
+    def vid(n):
+        return "mus%08d" % n
+    def songs(start, count, artist="Band", aid=A1):
+        return [T.song_row(vid(start + i), f"Song {start + i}", [(artist, aid)], ("The Record", "MPREb_record000001"), "3:%02d" % (10 + i)) for i in range(count)]
+    def post(endpoint, body, query):
+        if os.environ.get("MUSIC_MOCK") == "off":
+            raise ytmusic.MusicError("mock: YouTube Music is down")
+        bid = body.get("browseId", "")
+        if endpoint == "search":
+            if "ctoken" in query:
+                return {"contents": {"x": [{"musicShelfRenderer": {"contents": songs(900, 3)}}]}}
+            q = (body.get("query") or "").lower()
+            if "nothing" in q:
+                return {"contents": {}}
+            shelves = [
+                {"musicCardShelfRenderer": {"title": T.runs(("Band", A1, ytmusic.PAGE_ARTIST)), "subtitle": T.runs("Artist", " • ", "1M subscribers"), "thumbnail": T.thumb(), "contents": []}},
+                {"musicShelfRenderer": {"title": T.runs("Songs"), "contents": songs(1, 5), "continuations": [{"nextContinuationData": {"continuation": "NEXT1"}}]}},
+                {"musicShelfRenderer": {"title": T.runs("Albums"), "contents": [T.album_row("MPREb_record000001", "The Record", "Band", "2019")]}},
+                {"musicShelfRenderer": {"title": T.runs("Artists"), "contents": [T.artist_row(A1, "Band"), T.artist_row(A2, "Other Band", "10K subscribers")]}},
+            ]
+            return {"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": shelves}}}}]}}}
+        if endpoint == "browse":
+            if "ctoken=" in query:
+                tok = query.split("ctoken=")[1].split("&")[0]
+                if tok == "PLNEXT":
+                    return {"contents": {"musicPlaylistShelfRenderer": {"contents": songs(60, 12)}}}
+            if bid == "FEmusic_home":
+                return {"contents": {"x": [{"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": T.runs("Quick picks")}}, "contents": songs(200, 6, "Mixed")}}]}}
+            if bid == "FEmusic_new_releases_albums":
+                return {"contents": {"x": [T.album_row("MPREb_record000001", "The Record", "Band", "2019")]}}
+            if bid in (A1, A2):
+                name = "Band" if bid == A1 else "Other Band"
+                art = {"header": {"musicImmersiveHeaderRenderer": {"title": T.runs(name), "description": T.runs("A very good band."), "thumbnail": T.thumb("https://lh3.googleusercontent.com/hdr=w60-h60-l90-rj"),
+                                                                    "subscriptionButton": {"subscribeButtonRenderer": {"longSubscriberCountText": T.runs("1M subscribers")}}}},
+                       "contents": {"x": [
+                           {"musicShelfRenderer": {"title": T.runs("Songs"), "bottomEndpoint": {"browseEndpoint": {"browseId": "VLPLband0000000001"}}, "contents": songs(1, 5, name, bid)[:5]}},
+                           {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": T.runs("Albums")}}, "contents": [T.card("The Record", "MPREb_record000001", ytmusic.PAGE_ALBUM, ["Album", " • ", "2019"])]}},
+                           {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": T.runs("Fans might also like")}}, "contents": [T.card("Other Band", A2, ytmusic.PAGE_ARTIST, ["10K subscribers"])]}}]}}
+                return art
+            if bid == "VLPLband0000000001":
+                return {"header": {"musicDetailHeaderRenderer": {"title": T.runs("Songs")}},
+                        "contents": {"musicPlaylistShelfRenderer": {"contents": songs(1, 30), "continuations": [{"nextContinuationData": {"continuation": "PLNEXT"}}]}}}
+            if bid.startswith("MPREb_"):
+                hdr = {"musicResponsiveHeaderRenderer": {"title": T.runs("The Record"), "subtitle": T.runs("Album", " • ", "2019"), "straplineTextOne": T.runs(("Band", A1, ytmusic.PAGE_ARTIST)), "thumbnail": T.thumb()}}
+                return {"header": hdr, "contents": {"musicShelfRenderer": {"contents": [
+                    {"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": vid(300 + i)}, "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": T.runs(f"Track {i}")}}],
+                                                         "fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": T.runs("3:30")}}]}} for i in range(1, 5)]}}}
+            if bid.startswith("VL"):
+                return {"header": {"musicDetailHeaderRenderer": {"title": T.runs("Mock playlist")}}, "contents": {"musicPlaylistShelfRenderer": {"contents": songs(400, 6)}}}
+        raise ytmusic.MusicError("mock: unknown request")
+    ytmusic.set_post(post)
 
 
-_fake_spotify()
+_fake_music()
 server.main()

@@ -22,8 +22,7 @@ services:
     #   STUN_URLS       - override the default public STUN servers. See README ("Optional: TURN relay").
     #   CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN, or METERED_DOMAIN + METERED_API_KEY - hosted TURN with a free tier:
     #                     the easiest way to make voice work between friends on mobile data / strict home networks.
-    #   SPOTIFY_CLIENT_ID + SPOTIFY_CLIENT_SECRET (+ SPOTIFY_MARKET, e.g. IN) - free Spotify developer app: enables Spotify
-    #                     search, album / playlist track lists and new releases. Pasting Spotify links works without them.
+    #   MUSIC_REGION    - two-letter country for YouTube Music results (default US, e.g. IN).
 
   - type: web
     name: couchside-watch-party   # the site's address: https://couchside-watch-party.onrender.com

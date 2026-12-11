@@ -8,12 +8,12 @@ import { toast } from './toast.js';
 import { videoCard, videoRow, channelRow, chip, avatar, skeletonGrid, skeletonRows, emptyState, errorBox, sentinel, metaLine, iconButton } from './ui.js';
 import {
   playItem, startPlaylist, openPlaylistContext, startNativePlaylist, loadRelated, enqueue, seekTo,
-  setCtx, playCtxAt, loadMoreCtx, openOnYouTube, setRate, availableRates, playQueueAt, togglePip,
+  setCtx, playCtxAt, loadMoreCtx, openOnYouTube, setRate, availableRates, playQueueAt, togglePip, ytListId,
 } from './player.js';
 import { paintPipButtons } from './mini.js';
 import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
 import { renderTorrents } from './torrentui.js';
-import { renderSpotify } from './spotifyui.js';
+import { renderMusic } from './musicui.js';
 import { renderForYouFeed, plays as tastePlays } from './taste.js';
 
 const view = () => $('#view');
@@ -408,11 +408,10 @@ export function renderWatch({ params }) {
   offs.push(on('pip', (popped) => slot.classList.toggle('pip', !!popped)));
   offs.push(on('current', (cur) => {
     if (dead || !cur?.id) return;
-    if (cur.kind === 'spotify') { navigate(href(routes.spotify('play', cur.id)), { replace: true }); return; }    // the room moved on to a Spotify song
     if (cur.kind === 'torrent' && cur.torrent) { navigate(href(routes.torrents('watch', cur.torrent.hash, cur.torrent.file)), { replace: true }); return; }   // the room moved on to a torrent
     if (cur.id !== id) {                                  // auto-advanced to another track: keep URL + details in sync
       id = cur.id;
-      silentReplace(routes.watch({ id, list: S.ctx && !S.ctx.native ? S.ctx.id : null, index: S.ctx && S.ctx.index >= 0 ? S.ctx.index + 1 : null }));
+      silentReplace(routes.watch({ id, list: ytListId(), index: ytListId() && S.ctx.index >= 0 ? S.ctx.index + 1 : null }));
       paintInfo(id);
       emit('route:soft');
     } else if (cur.title && shownId === id && !info.querySelector('.desc-box')) {
@@ -562,5 +561,5 @@ export function renderSaved() {
 
 export const VIEWS = {
   home: renderHome, results: renderResults, watch: renderWatch, link: renderLink,
-  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents, spotify: renderSpotify,
+  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents, music: renderMusic,
 };

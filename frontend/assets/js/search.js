@@ -6,7 +6,7 @@ import { navigate } from './router.js';
 import { parseInput, routeForParsed, routes, href } from './parse.js';
 import { toast } from './toast.js';
 import { submitTorrentQuery } from './torrentui.js';
-import { parseSpotify, itemIdFor } from './spotify.js';
+import { goMusic } from './musicui.js';
 import { store } from './util.js';
 
 let input, box, list, items = [], active = -1, ctl = null;
@@ -32,9 +32,9 @@ export function initSearch() {
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#searchForm')) close(); });
   updateClear();
   const paintMode = () => {
-    const bt = S.ui.mode === 'torrent', spt = S.ui.mode === 'spotify';
-    input.placeholder = bt ? 'Search torrents, or paste a magnet link / .torrent URL' : spt ? 'Search songs, albums, artists, playlists, or paste a Spotify link' : 'Search, or paste any YouTube link / ID / @handle';
-    document.querySelectorAll('.mode-tab').forEach((a) => a.classList.toggle('active', a.dataset.mode === (bt ? 'torrent' : spt ? 'spotify' : 'yt')));
+    const bt = S.ui.mode === 'torrent', mus = S.ui.mode === 'music';
+    input.placeholder = bt ? 'Search torrents, or paste a magnet link / .torrent URL' : mus ? 'Search songs, albums, artists, playlists…' : 'Search, or paste any YouTube link / ID / @handle';
+    document.querySelectorAll('.mode-tab').forEach((a) => a.classList.toggle('active', a.dataset.mode === (bt ? 'torrent' : mus ? 'music' : 'yt')));
   };
   on('mode', paintMode);
   paintMode();
@@ -52,9 +52,7 @@ export function submit(raw) {
   close();
   if (!text) { input.focus(); return; }
   if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
-  const sp = parseSpotify(text);                                // a Spotify link works from any mode
-  if (sp) { input.blur(); navigate(href(routes.spotify(sp.type === 'track' || sp.type === 'episode' ? 'play' : 'c', ...(sp.type === 'track' || sp.type === 'episode' ? [itemIdFor(sp.type, sp.id)] : [sp.type, sp.id])))); return; }
-  if (S.ui.mode === 'spotify') { input.blur(); pushRecent(text); navigate(href(routes.spotify('search', text))); return; }
+  if (S.ui.mode === 'music') { input.blur(); goMusic(text); return; }
   const parsed = parseInput(text);
   if (parsed.type !== 'search') {
     const to = routeForParsed(parsed, { autoplay: true });
@@ -72,11 +70,6 @@ const refresh = debounce(async () => {
   const mine = ++seq;
   if (S.ui.mode === 'torrent') {                                // torrent mode: only your own recent torrent searches, nothing is sent anywhere
     items = store.get('ytp.btRecent', []).filter((t) => !q || t.toLowerCase().includes(q.toLowerCase())).slice(0, 6).map((t) => ({ text: t, recent: true, bt: true }));
-    return render();
-  }
-  if (S.ui.mode === 'spotify') {                                // Spotify mode: your recent searches, and a hint when a link was pasted
-    if (parseSpotify(q)) items = [{ text: q, link: 'Open Spotify link' }];
-    else items = S.recent.filter((t) => !q || t.toLowerCase().includes(q.toLowerCase())).slice(0, 6).map((t) => ({ text: t, recent: true }));
     return render();
   }
   if (!q) {

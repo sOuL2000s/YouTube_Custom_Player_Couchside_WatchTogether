@@ -1,6 +1,6 @@
 # Couchside — watch, talk and sketch together
 
-**Couchside** is a YouTube-style player built for watching *with* people. It plays **any** YouTube content through the official embedded player (search, playlists, mixes, channels, queue, autoplay, miniplayer) and adds a room where friends watch in perfect sync and also **talk with their voice, turn on their cameras, share their screens, react with emoji and draw together on a shared whiteboard**. No accounts, no sign-in, no limits, nothing to install. A **Spotify** mode plays songs, albums, playlists and podcasts the same way, a **Torrents** mode adds search, streaming and downloading of torrents (see below), and a **For you** feed learns what you like from what you watch and listen to.
+**Couchside** is a YouTube-style player built for watching *with* people. It plays **any** YouTube content through the official embedded player (search, playlists, mixes, channels, queue, autoplay, miniplayer) and adds a room where friends watch in perfect sync and also **talk with their voice, turn on their cameras, share their screens, react with emoji and draw together on a shared whiteboard**. No accounts, no sign-in, no limits, nothing to install. A **Music** mode (YouTube Music) plays songs, albums and artists the same way, with a "Shuffle all" button on every artist page, a **Torrents** mode adds search, streaming and downloading of torrents (see below), and a **For you** feed learns what you like from what you watch and listen to.
 
 A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the frontend is dependency-free ES modules.
 
@@ -16,7 +16,7 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - Queue with drag-and-drop, play next, saved videos, watch history
 - Persistent player: keeps playing while you browse (floating miniplayer), Media Session / media keys
 - **Miniplayer button + `i` shortcut** (like YouTube's): pop the video out into a draggable floating player from the watch page, snap it to any corner, and expand it back with one click or `i` again
-- **Spotify mode**: search Spotify (or paste any Spotify link), open albums / playlists / artists / podcasts, queue them, play them in the miniplayer and watch/listen together in a room. See "Spotify mode" below
+- **Music mode (YouTube Music)**: search songs, albums, artists and playlists, open an artist and **shuffle everything they have made**, start a radio, save artists, and get a "Made for you" feed built from what you play. Songs play in the same player, queue, miniplayer and Watch Together rooms as videos. See "Music mode" below
 - **For you feed**: a home tab that learns from what you play, save, queue and search, says why each video is there, and lets you say "Not interested" or "Don't recommend this channel". It stays on your device; see "The For you feed" below
 - **Close button on the miniplayer** works like YouTube's: it stops the video or song, clears the player and the queue, and offers Undo (inside a room it only stops it for *you*, with a Rejoin button)
 - **Torrent mode**: search torrent sites, open magnet links / `.torrent` files, stream or download, watch alone or together
@@ -112,30 +112,29 @@ Open http://localhost:8000. Set `PORT` to change the port.
 | `TURN_USERNAME` + `TURN_CREDENTIAL` | Static TURN credentials, if you do not use `TURN_SECRET` |
 | `CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN` | Cloudflare Realtime TURN (free tier): the backend mints short-lived credentials for you |
 | `METERED_DOMAIN` + `METERED_API_KEY` | Metered TURN (free tier): `METERED_DOMAIN` is like `yourapp.metered.live` |
-| `SPOTIFY_CLIENT_ID` + `SPOTIFY_CLIENT_SECRET` | Optional: a free Spotify developer app; turns on Spotify search, track lists and new releases (see "Spotify mode") |
-| `SPOTIFY_MARKET` | Two-letter country for Spotify results (default `US`; e.g. `IN`) |
+| `MUSIC_REGION` | Two-letter country for YouTube Music results and charts (default `US`; e.g. `IN`) |
 
 > Playback itself goes through YouTube's embedded player and does not depend on the backend. If YouTube blocks your server's IP, search/metadata may degrade (the app falls back to oEmbed and YouTube's native playlist player) — set `YT_COOKIES` or `YT_PROXY` to restore full data.
 
-## Spotify mode
-Click the **Spotify** tab (top bar). It works in two layers:
+## Music mode
+Click the **Music** tab (top bar). No account or API key is needed: songs come from YouTube Music's public catalogue and play as ordinary YouTube videos in the same embedded player, so the queue, miniplayer, keyboard shortcuts, volume, speed and **Watch Together** rooms all work exactly as for videos.
 
-- **With nothing set up:** paste any Spotify link (song, album, playlist, artist, podcast or episode; `open.spotify.com/…` or `spotify:…`) into the search box and it plays in Spotify's official embedded player, with the same queue, miniplayer, shortcuts and Watch Together as YouTube. Albums and playlists play as a whole.
-- **With a free Spotify developer app** (create one at <https://developer.spotify.com/dashboard>, no payment, any redirect URI): set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` on the backend. You then get search (songs, albums, artists, playlists, podcasts), real track lists you can click through, **new releases**, and "Made for you" on the Spotify home. Only Spotify's public catalogue is used; the server never sees anyone's Spotify account.
+- **Search** songs, albums, artists, playlists and videos, or paste a `music.youtube.com` / `youtube.com` link into the search box.
+- **Artist pages:** top songs, albums, singles and EPs, videos, similar artists. **Shuffle all** fetches the artist's complete song list, shuffles it and plays it in the miniplayer, so you can keep browsing. **Play**, **Radio**, **Add to queue**, **Save artist** and **Watch together** sit next to it.
+- **Albums and playlists** play as a whole and can be shuffled or queued.
+- **Made for you:** the music feed uses the artists you actually listen to (30+ seconds counts, finishing a song counts more, skipping within seconds counts against). It mixes top songs of your artists, songs by similar artists, radios of what you played lately, and a few exploration picks, at most three songs per artist and never two in a row, and every card says why ("Because you listen to X", "Fans of X also like this", "More like...", "Popular right now"). **Not interested** and **Don't recommend this artist** are permanent (with Undo). With no history yet it shows what is popular. The taste profile lives only in this browser (`ytp.taste`); the server gets a short summary, answers and keeps only a short cache.
+- **If YouTube Music is unreachable** the app degrades to plain YouTube search and the artist's YouTube channel, and says so on the page.
+- Set `MUSIC_REGION` for your country's charts.
 
-**Full songs or previews?** Spotify's embedded player plays *whole* songs only for people who are logged in to Spotify in that browser (and 30-second previews for everybody else). The app tells you when that happens. Two ways around it:
+**Limits:** YouTube Music has no official public API. The server talks to the same web endpoints the YouTube Music site uses, so Google can change them; the parsers are tolerant and fall back to YouTube, but were tested against recorded-structure stand-ins, not the live service. Songs that YouTube blocks from embedding cannot play in the miniplayer.
 
-1. Log in to Spotify in the browser (a Premium account gets uninterrupted playback; free accounts get what Spotify's embed allows).
-2. Pick **"YouTube (full songs, no account needed)"** under *Play songs with* (Spotify home or any song page), or use **Play full song** on the preview notice. The server finds the same recording on YouTube (`/api/spotify/match`), so the whole song plays for everybody, and in a Watch Together room it stays perfectly in sync, because it is then an ordinary YouTube video.
-
-**In a room:** with the Spotify player each person hears the song through their own Spotify, and play / pause / seek / next are shared. The embed has no volume or speed control (the player bar greys them out); use your system volume.
-
-**Limits:** Spotify's embed cannot be controlled with a volume slider or playback speed, cannot tell us when it is buffering exactly, and only plays what Spotify allows in your country. Spotify's Web API has changed several times; if search ever stops working, the pasted-link route keeps working.
+## `.env` file
+For local runs the server also reads a `.env` file (`<project>/.env` or `backend/.env`, `KEY=value` lines). Real environment variables win over it. Do not commit it.
 
 ## The For you feed
 The **For you** tab on the home page is a feed picked from your own habits:
 
-- **What it learns from:** videos you watch for 15+ seconds (more if you finish them), things you save or queue, your searches, and, in Spotify mode, the artists you listen to. Watching for only a few seconds counts as a small "no". **Not interested** and **Don't recommend this channel** are strong and permanent. Everything fades with a 30-day half-life, so it follows what you like *now*.
+- **What it learns from:** videos you watch for 15+ seconds (more if you finish them), things you save or queue, your searches, and, in Music mode, the artists you listen to (see "Music mode"). Watching for only a few seconds counts as a small "no". **Not interested** and **Don't recommend this channel** are strong and permanent. Everything fades with a 30-day half-life, so it follows what you like *now*.
 - **Where the candidates come from:** the newest uploads of channels you watch (public RSS), YouTube's related videos for what you watched lately, and searches for the words you keep coming back to. Every card says why it is there ("New from…", "Because you watched…", "Because you like…"), and about every seventh card is deliberately something different.
 - **Privacy:** your taste profile is stored only in this browser (`ytp.taste`). The server receives a short summary (top channels and words, a few recent videos) to find and rank candidates, answers, and keeps nothing except a five-minute cache. **Personalise** switches learning and the feed off, **Reset taste** forgets everything.
 - New visitors with nothing watched yet pick a few interests; people who already have a watch history start with a feed built from it.
@@ -159,7 +158,7 @@ After a redeploy, open `/api/room/ice` on your backend: it should list a `turn:`
 ## API
 `/api/ping` `/api/health` `/api/search` `/api/suggest` `/api/video` `/api/playlist` `/api/channel` `/api/related` `/api/comments` `/api/resolve` `/api/oembed`
 
-Spotify: `GET /api/spotify/status` `search` `resolve` `collection` `new` `artist` `match` (YouTube twin of a track). For you: `POST /api/foryou` with `{profile, limit}` (the taste summary; returns ranked videos with a `reason` each).
+Music: `GET /api/music/status` `search` `home` `new` `artist` `songs` `album` `playlist` `radio`; `POST /api/music/foryou` (music taste summary). For you: `POST /api/foryou` with `{profile, limit}` (the taste summary; returns ranked videos with a `reason` each).
 
 Home: `GET /api/home?topic=…` (warm shelves). `GET /api/feed?channels=UC…` (public channel RSS, merged newest first).
 
@@ -174,8 +173,8 @@ python -I -m unittest discover -s backend/tests      # backend (uses a fake yt-d
 python backend/tests/dev_mock_server.py 8765          # run the real server against fake data
 python e2e/run_e2e.py                                 # browser end-to-end suite (Playwright + Chrome, stubbed YouTube API)
 python e2e/run_torrent_e2e.py                         # torrent mode (needs libtorrent + ffmpeg; uses a local test swarm and a fake search index)
-python e2e/run_spotify_e2e.py                         # Spotify mode (stubbed Spotify player + Web API): playing, albums, rooms, previews, no-credentials mode
-python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, Spotify shelf
+python e2e/run_music_e2e.py                           # Music mode (mocked YouTube Music): search, artist Shuffle all, albums, rooms, fallbacks
+python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, the music "Made for you" feed
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
 ```
 The first e2e suite drives several browsers through a miniplayer and a multi-person room (sync, queue, lock, host handover, reload, server restart, mobile). The second one runs real WebRTC calls between browsers: two-way voice, camera on/off and renegotiation, screen share, reactions, settings, a reload mid-call, late joiners, every whiteboard tool, undo/redo, clear, PNG export, and a phone layout.
@@ -185,7 +184,7 @@ The first e2e suite drives several browsers through a miniplayer and a multi-per
 The name appears in `frontend/index.html` (title, meta tags, header logo), `frontend/favicon.svg`, and the page titles set in `main.js`, `views.js`, and `controls.js`. The accent colour is `--accent` in `frontend/assets/style.css`. Storage keys keep their old `ytp.*` prefix on purpose, so people's saved videos, history and settings survive the rename.
 
 ## Known limits
-- Spotify's embedded player has no volume or speed control and plays previews unless you are logged in to Spotify in that browser (or you choose the YouTube option); everything Spotify-related was tested against stand-ins for Spotify's player and API, not against the live service.
+- YouTube Music's web endpoints are unofficial and were reachable only through stand-ins during development; if search or artist pages ever stop working the app falls back to plain YouTube.
 - Calls need a TURN relay to be reliable on strict NATs / corporate firewalls (see above); the app retries, restarts ICE and adapts bitrate on bad links, but no software can relay media without one.
 - Torrent-site scraping depends on those sites being reachable from your server and on their markup; use `TORRENT_MIRRORS` when one is blocked.
 - Calls are a peer-to-peer mesh (see above): great for friends, not for webinars. For a very large audience, only a few people should turn on cameras or share a screen.
