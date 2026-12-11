@@ -5,6 +5,7 @@ import { navigate } from './router.js';
 import { href, routes } from './parse.js';
 import { playItem, enqueue, openOnYouTube } from './player.js';
 import { toast } from './toast.js';
+import { splitId as spSplit, openUrl as spOpenUrl, isCollection as spIsCollection } from './spotify.js';
 
 // ------------------------------------------------------------------ pieces --
 export function avatar(name, src, size = 36) {
@@ -23,6 +24,17 @@ export function thumb(item, { badge = true } = {}) {
     const ext = (item.title.match(/\.(\w{2,4})$/) || [])[1] || 'video';
     wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.torrent?.name || item.title)} 50% 28%),hsl(${(hueOf(item.title) + 50) % 360} 50% 20%))` }, icon('film', 30)),
       h('span', { class: 'badge' }, item.torrent?.size ? fmtSize(item.torrent.size) : 'torrent'));
+    return wrap;
+  }
+  if (item.kind === 'spotify') {                         // album / playlist art is square: show all of it on a dark tile
+    const type = spSplit(item.id)?.type || 'track';
+    wrap.classList.add('thumb-sp');
+    if (item.thumbnail) {
+      const art = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail });
+      art.addEventListener('error', () => art.remove());
+      wrap.append(art);
+    } else wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.title)} 55% 30%),#121212)` }, icon('music', 30)));
+    wrap.append(h('span', { class: `badge${badge && item.duration ? '' : ' badge-list'}` }, badge && item.duration ? fmtDuration(item.duration) : type === 'track' ? 'Song' : type[0].toUpperCase() + type.slice(1)));
     return wrap;
   }
   const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail || (item.id ? thumbFor(item.id) : '') });
@@ -65,6 +77,7 @@ const fmtSize = (n) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; n =
 
 function openItem(item, { ctx = null } = {}) {
   if (item.kind === 'torrent') { playItem(item); return navigate(itemHref(item)); }
+  if (item.kind === 'spotify') { if (!spIsCollection(item)) playItem(item); return navigate(itemHref(item)); }
   if (item.kind === 'playlist') return navigate(href(routes.playlist(item.id)));
   if (item.kind === 'channel') return navigate(href(routes.channel(item.handle || item.id)));
   playItem(item);
@@ -72,6 +85,7 @@ function openItem(item, { ctx = null } = {}) {
 }
 
 export function itemHref(item) {
+  if (item.kind === 'spotify') { const p = spSplit(item.id); return p && spIsCollection(item) ? href(routes.spotify('c', p.type, p.id)) : href(routes.spotify('play', item.id)); }
   if (item.kind === 'torrent' && item.torrent) return href(routes.torrents('watch', item.torrent.hash, item.torrent.file));
   if (item.kind === 'playlist') return href(routes.playlist(item.id));
   if (item.kind === 'channel') return href(routes.channel(item.handle || item.id));
@@ -121,7 +135,7 @@ export function showMenu(anchor, entries) {
   });
 }
 
-export function itemMenuEntries(item, { inHistory = false } = {}) {
+export function itemMenuEntries(item, { inHistory = false, extraEntries = null } = {}) {
   if (item.kind === 'playlist') {
     return [
       { icon: 'play', label: 'Play playlist', onClick: () => navigate(href(routes.playlist(item.id, { autoplay: true }))) },
@@ -130,6 +144,21 @@ export function itemMenuEntries(item, { inHistory = false } = {}) {
     ];
   }
   if (item.kind === 'channel') return [];
+  if (item.kind === 'spotify') {
+    const p = spSplit(item.id);
+    const single = p && !spIsCollection(item);
+    return [
+      single && { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
+      { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+      single && p.type === 'track' && { icon: 'play', label: 'Play full song via YouTube', onClick: () => { playItem(item, { via: 'youtube', force: true }); navigate(href(routes.spotify('play', item.id))); } },
+      !single && { icon: 'playlist', label: 'Open', onClick: () => navigate(itemHref(item)) },
+      '-',
+      { icon: 'link', label: 'Copy Spotify link', onClick: () => copyText(spOpenUrl(item.id)).then(() => toast('Link copied')) },
+      { icon: 'external', label: 'Open in Spotify', onClick: () => window.open(spOpenUrl(item.id), '_blank', 'noopener') },
+      inHistory && '-',
+      inHistory && { icon: 'trash', label: 'Remove from history', onClick: () => { removeHistory(item.id); emit('history'); } },
+    ];
+  }
   if (item.kind === 'torrent') {
     return [
       { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
@@ -146,6 +175,7 @@ export function itemMenuEntries(item, { inHistory = false } = {}) {
     { icon: 'external', label: 'Open on YouTube', onClick: () => openOnYouTube(item) },
     inHistory && '-',
     inHistory && { icon: 'trash', label: 'Remove from history', onClick: () => { removeHistory(item.id); emit('history'); } },
+    ...(extraEntries || []),
   ];
 }
 

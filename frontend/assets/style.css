@@ -551,8 +551,8 @@ body.sheet-open .call-stage { right: calc(min(420px, 100vw) + 12px); }
 .mode-switch { display: inline-flex; background: var(--surface-2); border-radius: 20px; padding: 3px; gap: 2px; flex: none; margin: 0 8px; }
 .mode-tab { padding: 5px 14px; border-radius: 17px; font-weight: 600; font-size: 13px; color: var(--muted); }
 .mode-tab.active { background: var(--accent); color: #fff; }
-body[data-mode="torrent"] .only-yt, body[data-mode="yt"] .only-torrent { display: none !important; }
-body[data-mode="torrent"] #btnRoom { display: inline-flex; }
+body:not([data-mode="yt"]) .only-yt, body:not([data-mode="torrent"]) .only-torrent, body:not([data-mode="spotify"]) .only-spotify { display: none !important; }
+body[data-mode="torrent"] #btnRoom, body[data-mode="spotify"] #btnRoom { display: inline-flex; }
 @media (max-width: 700px) { .mode-switch { margin: 0 4px; } .mode-tab { padding: 5px 9px; font-size: 12px; } }
 
 /* ---- torrent pages ---- */
@@ -590,3 +590,55 @@ body[data-mode="torrent"] #btnRoom { display: inline-flex; }
 .bt-transfer { display: grid; gap: 8px; padding: 12px; border-radius: 10px; background: var(--surface); }
 .bt-watch .player-slot { max-width: 100%; }
 .thumb-bt { width: 100%; height: 100%; display: grid; place-items: center; color: rgba(255,255,255,.75); }
+
+/* ---- close player in a room: "Rejoin" banner ---- */
+.room-detached { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin: 6px 0; border-radius: 10px; background: var(--surface); font-size: 13px; }
+.room-detached[hidden] { display: none; }
+
+/* ---- call diagnostics ---- */
+.tile-flags .warn-ic { color: #f5a623; }
+.diag-box { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border, rgba(127,127,127,.25)); }
+.call-diag { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.call-diag .diag-row.bad { color: #f5a623; }
+
+
+/* ---- Spotify ---- */
+.sp-host { display: none; position: absolute; inset: 0; width: 100%; height: 100%; background: #121212; }
+.sp-host iframe { width: 100%; height: 100%; border: 0; display: block; }
+#playerShell[data-engine="spotify"] .sp-host { display: block; }
+#playerShell[data-engine="spotify"] #ytHost, #playerShell[data-engine="spotify"] .h5-video { display: none !important; }
+body[data-engine="spotify"] #vol, body[data-engine="spotify"] #btnMute, body[data-engine="spotify"] .rate-ctl { opacity: .35; pointer-events: none; }
+body[data-mode="spotify"] .mode-tab.active { background: #1db954; }
+.sp-hero { background: linear-gradient(135deg, rgba(29,185,84,.18), rgba(143,107,255,.10)); }
+.sp-notice code { background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+.thumb-sp { background: #121212; }
+.thumb-sp img { object-fit: contain !important; }
+.sp-head { display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; padding: 8px 0 16px; }
+.sp-art { width: 200px; height: 200px; border-radius: 10px; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; flex: none; box-shadow: var(--shadow); }
+.sp-art img { width: 100%; height: 100%; object-fit: cover; }
+.sp-meta { display: grid; gap: 8px; min-width: 0; flex: 1 1 280px; }
+.sp-meta h1 { font-size: clamp(22px, 4vw, 36px); line-height: 1.15; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .sp-art { width: 140px; height: 140px; } }
+
+/* three mode tabs on a phone: make room in the top bar */
+@media (max-width: 520px) {
+  #btnHelp { display: none; }
+  #topbar { gap: 4px; padding: 0 6px 0 2px; }
+  .mode-switch { margin: 0 2px; padding: 2px; }
+  .mode-tab { padding: 5px 5px; font-size: 11px; letter-spacing: -.01em; }
+  .top-left { gap: 0; }
+  #topbar .icon-btn, #topbar .room-btn { width: 36px; min-width: 36px; padding: 0; }
+  .top-right { gap: 0; }
+}
+@media (max-width: 380px) { .logo { display: none; } }
+.sp, .sp > * { min-width: 0; max-width: 100%; }
+.sp select { max-width: 100%; text-overflow: ellipsis; }
+.sp .select.inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+
+/* ---- For you feed ---- */
+.fy-controls { display: grid; gap: 10px; margin: 0 0 14px; }
+.fy-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.fy-switch { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
+.fy-reason { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--accent-2, var(--muted)); margin-top: 2px; }
+.fy-gone { opacity: 0; transform: scale(.96); transition: opacity .25s, transform .25s; }
+.fy-shelf-title { margin: 6px 0; }

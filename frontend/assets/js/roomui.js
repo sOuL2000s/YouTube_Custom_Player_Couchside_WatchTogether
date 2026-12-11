@@ -9,7 +9,7 @@ import { openWatchPage } from './player.js';
 import { C } from './rtc.js';
 import {
   R, roomActive, isHost, myName, createRoom, joinRoom, leaveRoom, restoreSession, roomInfo, sendChat, setLocked,
-  makeHost, renameMe, inviteLink, memberName,
+  makeHost, renameMe, inviteLink, memberName, rejoinPlayback,
 } from './room.js';
 
 export { roomActive };
@@ -34,6 +34,7 @@ export function initRoomUI() {
     if (!drawerOpen()) toast(n.text, { timeout: 2600 });
   });
   on('room:action', onRemoteAction);
+  on('room:detached', (d) => { const b = $('#roomDetached'); if (b) b.hidden = !d; });
   on('call:update', () => { if (built) paintPeople(); });
   on('call:speaking', () => { if (built) paintPeople(); });
   on('ui:drawer', (name) => { if (name !== 'room') closeDrawer(); });
@@ -169,6 +170,9 @@ function buildDrawer() {
     h('div', { class: 'page-head' }, h('h2', null, 'Watch together'),
       h('button', { class: 'icon-btn', 'aria-label': 'Close panel', onClick: closeDrawer }, icon('x', 20))),
     h('div', { class: 'room-status', id: 'roomStatus' }),
+    h('div', { class: 'room-detached', id: 'roomDetached', hidden: !R.detached, role: 'status' },
+      'You closed the player, so the room\'s video is not playing for you. ',
+      h('button', { class: 'btn btn-primary', type: 'button', onClick: () => rejoinPlayback() }, 'Rejoin')),
     h('div', { class: 'invite' },
       h('div', { class: 'invite-code', title: 'Room code' }, R.code),
       h('button', { class: 'btn', onClick: copyInvite }, icon('copy', 18), 'Copy invite link'),
@@ -326,7 +330,7 @@ export function renderRoom({ segs }) {
       h('h2', null, 'You are invited to watch together'),
       h('p', { class: 'muted' }, `Room ${code} · ${info.online || info.members} ${(info.online || info.members) === 1 ? 'person' : 'people'} here`),
       v && h('div', { class: 'invite-video' },
-        v.kind === 'torrent' ? h('div', { class: 'thumb-bt', style: 'width:120px;aspect-ratio:16/9;border-radius:8px;background:#2a2340' }, icon('film', 30)) : h('img', { src: v.thumbnail || thumbFor(v.id), alt: '', referrerpolicy: 'no-referrer' }),
+        v.kind === 'torrent' ? h('div', { class: 'thumb-bt', style: 'width:120px;aspect-ratio:16/9;border-radius:8px;background:#2a2340' }, icon('film', 30)) : v.kind === 'spotify' ? h('div', { style: 'width:120px;aspect-ratio:16/9;border-radius:8px;background:#1db954;display:grid;place-items:center' }, icon('music', 30)) : h('img', { src: v.thumbnail || thumbFor(v.id), alt: '', referrerpolicy: 'no-referrer' }),
         h('div', null, h('strong', null, v.title || 'A video'), h('div', { class: 'muted' }, info.playing ? 'Playing now' : 'Paused'))),
       h('label', { class: 'field-label' }, 'Your name', nameInput),
       joinBtn, error,

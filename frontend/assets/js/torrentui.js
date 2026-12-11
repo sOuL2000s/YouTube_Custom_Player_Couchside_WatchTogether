@@ -452,6 +452,7 @@ function renderWatch(hash, file) {
   offs.push(on('torrent:subs', (subs) => { subsBtn.hidden = !subs.length; }));
   offs.push(on('current', (c) => {
     if (dead || !c?.id) return;
+    if (c.kind === 'spotify') { navigate(href(routes.spotify('play', c.id)), { replace: true }); return; }
     if (!isTorrent(c)) { navigate(href(routes.watch({ id: c.id })), { replace: true }); return; }          // the room switched to a YouTube video
     if (c.torrent.hash !== hash || c.torrent.file !== file) { navigate(href(routes.torrents('watch', c.torrent.hash, c.torrent.file)), { replace: true }); return; }
     title.textContent = c.title || 'Torrent';

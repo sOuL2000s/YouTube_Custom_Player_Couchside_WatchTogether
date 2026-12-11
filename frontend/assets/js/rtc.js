@@ -11,7 +11,7 @@
 // * No DOM rendering in here except the hidden <audio> elements that actually play what others say; callui.js
 //   draws everything people see.
 import { emit, on } from './state.js';
-import { R, sendRtc, sendMedia, iceServers } from './room.js';
+import { R, sendRtc, sendMedia, iceServers, iceHasRelay, memberName } from './room.js';
 import { store } from './util.js';
 import { toast } from './toast.js';
 
@@ -31,6 +31,8 @@ const local = { mic: null, cam: null, screenV: null, screenA: null, camStream: n
 const peers = new Map();        // mid -> Peer
 const audioEls = new Map();     // stream id -> <audio>
 const polls = { timer: null };
+const relayOnly = new Set();     // members I connect to through the TURN relay only (direct attempts kept failing)
+const warned = new Set();        // members I have already explained a failed connection for
 let audioCtx = null;
 
 export const supports = {
@@ -257,6 +259,11 @@ class Peer {
     this.recoveries = 0;
     this.stats = { loss: 0, rtt: 0 };
     this.timers = {};
+    this.startedAt = Date.now();
+    this.remoteFp = null;        // DTLS fingerprint of the other browser's current session (a reload changes it)
+    this.path = null;            // 'direct' | 'relay' once connected
+    this.rx = { bytes: 0, stale: 0 };   // audio bytes received so far / measurements in a row without any new audio
+    this.hearing = null;         // true: their voice is arriving; false: they say they talk but nothing arrives; null: n/a
   }
 }
 
@@ -291,13 +298,13 @@ function connectEveryone() {
   for (const m of R.members) if (m.mid !== R.mid && m.online) ensurePeer(m.mid);
 }
 
-async function ensurePeer(mid) {
+async function ensurePeer(mid, { recv = false } = {}) {
   let p = peers.get(mid);
   if (p) return p;
   const servers = await iceServers();
   p = peers.get(mid);                                  // another call may have created it while we waited
   if (p) return p;
-  const pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4 });
+  const pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: relayOnly.has(mid) && iceHasRelay() ? 'relay' : 'all' });
   p = new Peer(mid, pc);
   peers.set(mid, p);
 
@@ -317,7 +324,7 @@ async function ensurePeer(mid) {
   pc.ontrack = (ev) => {
     const stream = ev.streams[0] || new MediaStream([ev.track]);
     p.streams.set(stream.id, stream);
-    if (ev.track.kind === 'audio') { attachAudio(stream); watchLevel(mid, stream); }
+    if (ev.track.kind === 'audio') { attachAudio(mid, stream); watchLevel(mid, stream); }
     stream.onremovetrack = () => { if (!stream.getTracks().length) dropStream(p, stream); changed(); };
     ev.track.onunmute = changed;
     changed();
@@ -325,7 +332,7 @@ async function ensurePeer(mid) {
   pc.onconnectionstatechange = () => {
     const st = pc.connectionState;
     clearTimeout(p.timers.recover);
-    if (st === 'connected') { p.recoveries = 0; }
+    if (st === 'connected') { p.recoveries = 0; warned.delete(mid); }
     else if (st === 'disconnected') p.timers.recover = setTimeout(() => recover(p), 2500);       // a short blip often heals by itself
     else if (st === 'failed') recover(p);
     changed();
@@ -339,15 +346,20 @@ async function ensurePeer(mid) {
   if (local.cam) addTrackTo(p, 'cam', local.cam, local.camStream);
   if (local.screenV) addTrackTo(p, 'screenV', local.screenV, local.screenStream);
   if (local.screenA) addTrackTo(p, 'screenA', local.screenA, local.screenStream);
+  // nothing of mine to send but I want to hear them (after "Reconnect audio"): ask for their voice and video
+  if (recv && !p.pc.getTransceivers().length) {
+    try { p.pc.addTransceiver('audio', { direction: 'recvonly' }); p.pc.addTransceiver('video', { direction: 'recvonly' }); } catch { /* old browser */ }
+  }
   tune();
   return p;
 }
 
 function dropStream(p, stream) {
   p.streams.delete(stream.id);
-  const el = audioEls.get(stream.id);
-  if (el) { el.srcObject = null; el.remove(); audioEls.delete(stream.id); }
-  unwatchLevel(p.mid + stream.id);
+  const key = `${p.mid}|${stream.id}`;
+  const el = audioEls.get(key);
+  if (el) { el.srcObject = null; el.remove(); audioEls.delete(key); }
+  unwatchLevel(`${p.mid}|${stream.id}`);
 }
 
 function closePeer(mid) {
@@ -356,7 +368,7 @@ function closePeer(mid) {
   peers.delete(mid);
   Object.values(p.timers).forEach(clearTimeout);
   for (const stream of [...p.streams.values()]) dropStream(p, stream);
-  unwatchLevel(mid);
+  unwatchLevel(`${mid}|`);
   C.speaking.delete(mid);
   try { p.pc.onicecandidate = p.pc.onnegotiationneeded = p.pc.ontrack = p.pc.onconnectionstatechange = null; p.pc.close(); } catch { /* ignore */ }
   changed();
@@ -364,11 +376,19 @@ function closePeer(mid) {
 
 // ----------------------------------------------------------- signalling -----
 /** An offer / answer / candidate from another member. Handled strictly one after the other per peer. */
+const fingerprintOf = (sdp) => /a=fingerprint:(\S+ \S+)/i.exec(sdp || '')?.[1] || null;
+
 async function onSignal({ from, kind, data }) {
   if (!R.code || !from || from === R.mid) return;
   const old = peers.get(from);
-  // the other side reloaded or crashed: its old connection can never recover, start clean with the new offer
-  if (old && kind === 'offer' && ['failed', 'closed'].includes(old.pc.connectionState)) closePeer(from);
+  if (old && kind === 'offer') {
+    // The other side reloaded, rejoined or crashed: its old connection can never recover. A brand-new browser session
+    // has a different DTLS fingerprint, and applying its offer to our old connection would fail silently (video
+    // plays, voice never arrives), so start clean. (A plain ICE restart keeps the fingerprint and is left alone.)
+    const fp = fingerprintOf(data?.sdp);
+    const sameSession = !old.remoteFp || !fp || old.remoteFp === fp;
+    if (['failed', 'closed'].includes(old.pc.connectionState) || !sameSession) closePeer(from);
+  }
   const p = await ensurePeer(from);
   p.chain = p.chain.then(() => handleSignal(p, kind, data)).catch((err) => console.warn('signal', err));
 }
@@ -385,6 +405,7 @@ async function handleSignal(p, kind, data) {
   p.ignoreOffer = !p.polite && collision;
   if (p.ignoreOffer) return;
   await pc.setRemoteDescription(data);
+  p.remoteFp = fingerprintOf(data.sdp) || p.remoteFp;
   for (const c of p.pendingIce.splice(0)) { try { await pc.addIceCandidate(c); } catch { /* stale */ } }
   if (kind === 'offer') {
     try {
@@ -412,22 +433,34 @@ function recover(p) {
     return;
   }
   if (p.recoveries === 3 || p.recoveries % 4 === 0) {
-    const mid = p.mid;
-    closePeer(mid);
-    const m = R.members.find((x) => x.mid === mid);
-    if (R.code && m?.online && (C.mic || C.cam || C.screen || m.media?.mic || m.media?.cam || m.media?.screen)) {
-      const carry = p.recoveries;
-      ensurePeer(mid).then((np) => { np.recoveries = carry; });
-    }
-    if (p.recoveries >= 8 && !relayWarned) {
-      relayWarned = true;
-      toast("Can't connect directly to someone on this network. A TURN relay on the server would fix this (see README).", { timeout: 9000 });
-    }
+    explainBlocked(p.mid);
+    rebuildPeer(p, p.recoveries);
   } else {
     p.timers.rebuild = setTimeout(() => recover(p), 5000);
   }
 }
-let relayWarned = false;
+/** Throw the connection away and start a new one (through the relay if the server has one and direct paths keep failing). */
+function rebuildPeer(p, carry) {
+  const mid = p.mid;
+  if (peers.get(mid) !== p) return;
+  closePeer(mid);
+  if (iceHasRelay() && carry >= 3) relayOnly.add(mid);
+  const m = R.members.find((x) => x.mid === mid);
+  if (R.code && m?.online && (C.mic || C.cam || C.screen || m.media?.mic || m.media?.cam || m.media?.screen)) {
+    ensurePeer(mid, { recv: true }).then((np) => { np.recoveries = carry; });
+  }
+}
+
+/** Say it out loud, once: a silent call is the worst failure there is. */
+function explainBlocked(mid) {
+  if (warned.has(mid)) return;
+  warned.add(mid);
+  const who = memberName(mid);
+  toast(iceHasRelay()
+    ? `Having trouble connecting your audio with ${who}. Trying through a relay…`
+    : `Can't connect audio with ${who}: one of your networks blocks direct connections (common on mobile data and some Wi-Fi). The site needs a TURN relay to fix this: see "Optional: TURN relay" in the README.`,
+  { timeout: 14000 });
+}
 
 function nudgeAllIfBroken() {
   for (const p of peers.values()) if (!['connected', 'connecting', 'new'].includes(p.pc.connectionState)) { p.recoveries = Math.min(p.recoveries, 1); recover(p); }
@@ -465,9 +498,14 @@ function tuneSdp(sdp) {
 /** Every few seconds: how much of my video is being lost on the way to each person? Shrink video before audio suffers. */
 async function measure() {
   let dirty = false;
+  audioEls.forEach((el) => { if (el.paused && el.srcObject) playAudio(el); });        // an output device change or a phone call can pause it
   for (const p of peers.values()) {
-    if (p.pc.connectionState !== 'connected') continue;
-    let loss = 0, rtt = 0, n = 0;
+    const st = p.pc.connectionState;
+    // stuck "connecting" for a long time: do not wait for the browser's own (slow) timeout
+    if (['new', 'connecting'].includes(st) && Date.now() - p.startedAt > 12000 && !p.timers.rebuild) { recover(p); continue; }
+    if (st !== 'connected') continue;
+    let loss = 0, rtt = 0, n = 0, rxAudio = 0, selected = null;
+    const pairs = new Map(), cands = new Map();
     try {
       const report = await p.pc.getStats();
       report.forEach((r) => {
@@ -475,9 +513,30 @@ async function measure() {
           if (typeof r.fractionLost === 'number') loss = Math.max(loss, r.fractionLost);
           if (typeof r.roundTripTime === 'number') rtt = Math.max(rtt, r.roundTripTime * 1000);
           n++;
-        }
+        } else if (r.type === 'inbound-rtp' && (r.kind || r.mediaType) === 'audio') rxAudio += r.bytesReceived || 0;
+        else if (r.type === 'transport' && r.selectedCandidatePairId) selected = r.selectedCandidatePairId;
+        else if (r.type === 'candidate-pair') pairs.set(r.id, r);
+        else if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r);
       });
     } catch { continue; }
+    // direct or relayed?
+    const pair = (selected && pairs.get(selected)) || [...pairs.values()].find((x) => x.nominated && x.state === 'succeeded');
+    if (pair) {
+      const via = [cands.get(pair.localCandidateId), cands.get(pair.remoteCandidateId)].some((c) => c?.candidateType === 'relay') ? 'relay' : 'direct';
+      if (via !== p.path) { p.path = via; dirty = true; }
+    }
+    // They say their microphone is on: their voice must be arriving. If not, the connection is dead in one direction.
+    const theyTalk = !!R.members.find((x) => x.mid === p.mid)?.media?.mic;
+    if (theyTalk) {
+      if (rxAudio > p.rx.bytes) { if (p.hearing !== true) { p.hearing = true; dirty = true; } p.rx.stale = 0; }
+      else {
+        p.rx.stale++;
+        if (p.hearing !== false && p.rx.stale >= 2) { p.hearing = false; dirty = true; }
+        if (p.rx.stale === 4) { try { p.pc.restartIce(); } catch { /* closed */ } }         // ~12 s of silence: new network path
+        if (p.rx.stale === 8) rebuildPeer(p, Math.max(p.recoveries, 2));                    // ~24 s: build the connection again
+      }
+    } else if (p.hearing !== null) { p.hearing = null; p.rx.stale = 0; dirty = true; }
+    p.rx.bytes = rxAudio;
     if (!n) continue;
     p.stats = { loss, rtt };
     const before = p.quality, beforeOff = p.videoOff;
@@ -536,20 +595,25 @@ function applyQuality(p) {
 }
 
 // ------------------------------------------------------- audio playback -----
-function attachAudio(stream) {
-  if (!stream.getAudioTracks().length || audioEls.has(stream.id)) return;
+function attachAudio(mid, stream) {
+  const key = `${mid}|${stream.id}`;
+  if (!stream.getAudioTracks().length || audioEls.has(key)) return;
   const el = document.createElement('audio');
   el.autoplay = true;
   el.playsInline = true;
+  el.muted = false;
   el.srcObject = stream;
   el.volume = C.volume;
   if (C.speakerId && el.setSinkId) el.setSinkId(C.speakerId).catch(() => {});
+  el.addEventListener('pause', () => { if (el.isConnected && el.srcObject) setTimeout(() => { if (el.isConnected && el.paused) playAudio(el); }, 250); });
+  el.addEventListener('loadedmetadata', () => playAudio(el));
   host().append(el);
-  audioEls.set(stream.id, el);
+  audioEls.set(key, el);
   playAudio(el);
 }
 
 function playAudio(el) {
+  el.muted = false;
   el.play().then(() => { if (C.needsGesture) { C.needsGesture = false; changed(); } }).catch(() => {
     C.needsGesture = true; changed();
   });
@@ -559,6 +623,24 @@ function playAudio(el) {
 export function enableSound() {
   resumeAudio();
   audioEls.forEach(playAudio);
+}
+
+/** "Reconnect audio": throw away every call connection and build them again, then start all sound. */
+export async function reconnectAudio() {
+  if (!R.code) return;
+  enableSound();
+  warned.clear();
+  const mids = new Set([...peers.keys()]);
+  for (const m of R.members) if (m.mid !== R.mid && m.online && (m.media?.mic || m.media?.cam || m.media?.screen)) mids.add(m.mid);
+  for (const mid of mids) closePeer(mid);
+  await Promise.all([...mids].map((mid) => (R.members.find((m) => m.mid === mid)?.online ? ensurePeer(mid, { recv: true }) : null)));
+  toast('Reconnecting audio…', { timeout: 2500 });
+}
+
+/** What the call UI shows about one person: connection, path, and whether their voice is really arriving. */
+export function peerInfo(mid) {
+  const p = peers.get(mid);
+  return p ? { state: p.pc.connectionState, path: p.path, hearing: p.hearing, relayOnly: relayOnly.has(mid) } : null;
 }
 
 function host() {
@@ -579,7 +661,7 @@ function resumeAudio() {
 function watchLevel(key, stream) {
   resumeAudio();
   const mid = key === 'me' ? R.mid : key;
-  const id = key === 'me' ? 'me' : key + stream.id;
+  const id = key === 'me' ? 'me' : `${key}|${stream.id}`;
   if (!audioCtx || watchers.has(id) || !stream.getAudioTracks().length) return;
   try {
     const src = audioCtx.createMediaStreamSource(stream);
@@ -593,7 +675,7 @@ function watchLevel(key, stream) {
 
 function unwatchLevel(id) {
   for (const k of [...watchers.keys()]) {
-    if (k === id || k.startsWith(id)) {
+    if (k === id || (id.endsWith('|') && k.startsWith(id))) {
       const w = watchers.get(k);
       try { w.src.disconnect(); } catch { /* ignore */ }
       watchers.delete(k);
@@ -646,6 +728,7 @@ function teardown() {
   for (const id of [...watchers.keys()]) unwatchLevel(id);
   audioEls.forEach((el) => { el.srcObject = null; el.remove(); });
   audioEls.clear();
+  relayOnly.clear(); warned.clear();
   changed();
 }
 
@@ -657,6 +740,9 @@ export function initRtc() {
   on('room:members', syncRoster);
   on('room:left', teardown);
   setInterval(measure, 3000);
+  // browsers only start sound after a click: any click, tap or key press anywhere on the page is enough to release it
+  const unlock = () => { if (C.needsGesture || audioCtx?.state === 'suspended') enableSound(); };
+  for (const ev of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(ev, unlock, { capture: true, passive: true });
   window.addEventListener('online', () => { if (peers.size) setTimeout(nudgeAll, 800); });
   navigator.connection?.addEventListener?.('change', () => { if (peers.size) setTimeout(nudgeAll, 1200); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && peers.size) { audioEls.forEach(playAudio); setTimeout(nudgeAllIfBroken, 500); } });

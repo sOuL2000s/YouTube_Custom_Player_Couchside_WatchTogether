@@ -20,6 +20,7 @@ export const R = {
   state: null,                 // the room's playback state as last heard from the server
   chat: [], status: 'idle',    // idle | connecting | live | reconnecting
   board: [],                   // whiteboard strokes (kept up to date by board.js)
+  detached: false,             // I closed my player: the room keeps playing, I do not follow it until I rejoin
   offset: 0,                   // server clock minus local clock, in ms
 };
 
@@ -152,12 +153,14 @@ export async function iceServers() {
   if (iceCache && iceCache.until > Date.now()) return iceCache.servers;
   try {
     const r = await request('GET', '/api/room/ice');
-    iceCache = { servers: r.iceServers || [], until: Date.now() + 30 * 60e3 };
+    iceCache = { servers: r.iceServers || [], relay: !!r.relay, until: Date.now() + 30 * 60e3 };
   } catch {
-    iceCache = { servers: [{ urls: ['stun:stun.l.google.com:19302'] }], until: Date.now() + 60e3 };
+    iceCache = { servers: [{ urls: ['stun:stun.l.google.com:19302'] }], relay: false, until: Date.now() + 60e3 };
   }
   return iceCache.servers;
 }
+/** Does this server hand out a TURN relay (needed when two people's networks block direct connections)? */
+export const iceHasRelay = () => !!iceCache?.relay;
 
 // ------------------------------------------------------------ connection --
 let es = null;
@@ -247,6 +250,9 @@ function enter(snap, token, name) {
   hooks.active = () => !!R.code;
   hooks.load = onLocalLoad;
   hooks.ended = onLocalEnded;
+  hooks.detach = detachPlayback;
+  hooks.reattach = rejoinPlayback;
+  R.detached = false;
   setQueueHook(queueHook);
   playedSinceLoad = S.ui.state === PLAYING || S.ui.state === BUFFERING;       // a video that is already running counts
   setStatus('connecting');
@@ -301,7 +307,7 @@ function exitRoom() {
   clearInterval(driftTimer);
   closeStream();
   const wasIn = !!R.code;
-  Object.assign(R, { code: null, token: null, mid: null, members: [], host: null, locked: false, state: null, chat: [], board: [] });
+  Object.assign(R, { code: null, token: null, mid: null, members: [], host: null, locked: false, state: null, chat: [], board: [], detached: false });
   session.clear();
   setQueueHook(null);
   if (wasIn) queue.reloadPersonal();
@@ -398,7 +404,7 @@ function loadRemote(st) {
 /** Make this browser's player match the room's state. */
 function syncLocal({ kind = 'sync', initial = false } = {}) {
   const st = R.state;
-  if (!R.code || !st?.video) return;
+  if (!R.code || !st?.video || R.detached) return;
   const cur = S.current;
   if (!cur?.id || cur.id !== st.video.id) { loadRemote(st); return; }
   if (!isReady()) return;
@@ -436,7 +442,7 @@ function watchForBlockedPlay() {
 }
 
 // ------------------------------------------------- noticing what *I* did ----
-const synced = () => !!R.code && R.status === 'live' && !!R.state?.video && S.current?.id === R.state.video.id;
+const synced = () => !!R.code && !R.detached && R.status === 'live' && !!R.state?.video && S.current?.id === R.state.video.id;
 
 function slimItem(it) {
   return {
@@ -446,6 +452,7 @@ function slimItem(it) {
     by: it.by || '', by_mid: it.by_mid || null,        // who queued it (the server sets this itself for new items)
     played: !!it.played,
     ...(it.kind === 'torrent' && it.torrent ? { kind: 'torrent', torrent: it.torrent } : {}),   // everybody adds the magnet to their own client
+    ...(it.kind === 'spotify' && it.spotify ? { kind: 'spotify', spotify: it.spotify } : {}),     // everybody plays it in their own Spotify embed
   };
 }
 
@@ -463,6 +470,7 @@ function setOptimistic(patch) {
 }
 
 function onLocalLoad(cur, { start = 0, auto = false, autoplay = true } = {}) {
+  if (R.detached) { R.detached = false; emit('room:detached', false); }      // picking something yourself puts you back in charge
   playedSinceLoad = false;
   lastLocalAt = Date.now();
   const list = listRef();
@@ -538,6 +546,22 @@ on('tick', ({ state, time }) => {
     send('seek', { pos, vid: S.current.id });
   }, 250);                                                         // a drag produces several jumps; send the last one
 });
+
+/** "Close player" inside a room: stop following the room's video until the person rejoins. Nothing is sent to the room. */
+export function detachPlayback() {
+  if (!R.code || R.detached) return;
+  R.detached = true;
+  emit('room:detached', true);
+}
+
+/** Back onto the room's video, at the room's current moment. */
+export function rejoinPlayback() {
+  if (!R.code) return;
+  R.detached = false;
+  emit('room:detached', false);
+  playedSinceLoad = false;
+  if (R.state?.video) syncLocal({ kind: 'snapshot', initial: true });
+}
 
 /** Playing is a promise: if we slipped away from the room's clock (slow buffering, throttled tab), jump back. */
 function driftCheck() {

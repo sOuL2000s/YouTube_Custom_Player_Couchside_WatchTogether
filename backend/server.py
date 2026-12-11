@@ -65,6 +65,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import feed as feed_mod
 import ice as ice_mod
+import spotify as spotify_mod
+import recommend as recommend_mod
 import innertube
 import rooms as rooms_mod
 import torrent_api
@@ -716,7 +718,7 @@ def int_param(params, name, default, lo, hi):
 def api_ping(_p):
     return {"status": "ok", "message": "server is active", "ytdlp": ytdlp_version(),
             "cookies": bool(COOKIE_FILE), "proxy": bool(PROXY), "watch_together": True,
-            "torrents": torrent_engine.AVAILABLE, **ROOMS.stats()}
+            "torrents": torrent_engine.AVAILABLE, "spotify": SPOTIFY.configured(), **ROOMS.stats()}
 
 
 def api_search(p):
@@ -1513,8 +1515,136 @@ def api_room_ice(_p):
     return ice_mod.ice_servers()
 
 
+# --------------------------------------------------------------------------- #
+#  Spotify  (see backend/spotify.py)
+# --------------------------------------------------------------------------- #
+SPOTIFY = spotify_mod.Spotify()
+
+
+def _spotify(fn):
+    def run(p):
+        try:
+            return fn(p)
+        except spotify_mod.SpotifyError as exc:
+            raise ApiError(exc.status, exc.code, exc.message) from exc
+    return run
+
+
+def _sp_ref(p):
+    """?id=sp_track_XXXX or ?type=track&id=XXXX or ?url=<link> -> (type, spotify id)."""
+    ref = spotify_mod.split_item_id(p.get("id") or "") or spotify_mod.parse_spotify(p.get("url") or "")
+    if not ref and p.get("type") in spotify_mod.TYPES and spotify_mod.SPOTIFY_ID_RE.match(p.get("id") or ""):
+        ref = (p["type"], p["id"])
+    if not ref:
+        raise ApiError(400, "bad_request", "That is not a Spotify link")
+    return ref
+
+
+def api_spotify_status(_p):
+    return SPOTIFY.status()
+
+
+def api_spotify_search(p):
+    types = [t for t in (p.get("types") or "track,album,artist,playlist,show").split(",") if t]
+    return SPOTIFY.search(p.get("q") or "", types, int_param(p, "limit", 12, 1, 30))
+
+
+def api_spotify_resolve(p):
+    typ, sid = _sp_ref(p)
+    return {"item": SPOTIFY.resolve(typ, sid)}
+
+
+def api_spotify_collection(p):
+    typ, sid = _sp_ref(p)
+    return SPOTIFY.collection(typ, sid, int_param(p, "limit", 100, 1, 100))
+
+
+def api_spotify_new(p):
+    return SPOTIFY.new_releases(int_param(p, "limit", 20, 1, 30))
+
+
+def api_spotify_artist(p):
+    it = SPOTIFY.artist_search((p.get("q") or "").strip())
+    return {"item": it}
+
+
+def api_spotify_match(p):
+    """Find the YouTube video for a Spotify track, so it plays in full for everybody (Watch Together included)."""
+    title = (p.get("title") or "").strip()[:150]
+    artists = [a.strip()[:80] for a in (p.get("artists") or "").split(",") if a.strip()][:4]
+    if not title:
+        raise ApiError(400, "bad_request", "Missing title")
+    try:
+        duration = int(p.get("duration") or 0) or None
+    except ValueError:
+        duration = None
+    track = {"title": title, "artists": artists, "duration": duration}
+    key = ("spmatch", title.lower(), tuple(a.lower() for a in artists), duration)
+
+    def produce():
+        q = f"{', '.join(artists[:2])} {title}".strip()
+        found = api_search({"q": q + " audio", "size": "10"}).get("items", [])
+        best = spotify_mod.pick_match(track, found)
+        if not best:
+            found = api_search({"q": q, "size": "10"}).get("items", [])
+            best = spotify_mod.pick_match(track, found)
+        return {"match": best}
+
+    return swr(key, 7 * 86400, produce)
+
+
+# --------------------------------------------------------------------------- #
+#  "For you": personalised feed (see backend/recommend.py). The taste profile stays in the browser; only a summary is posted.
+# --------------------------------------------------------------------------- #
+FORYOU_BUDGET = 28            # seconds for gathering candidates; whatever has arrived by then is used
+
+
+def _gather_foryou(profile):
+    from concurrent.futures import ThreadPoolExecutor, wait as fwait
+    jobs = []                                                       # (source, hint, callable)
+    ch_ids = [c["id"] for c in profile["channels"] if c["id"]][:8]
+    if ch_ids:
+        jobs.append(("channel", None, lambda: FEEDS.latest(ch_ids, limit=60, per_channel=4).get("items", [])))
+    for seed in profile["seeds"][:2]:
+        jobs.append(("related", seed["title"] or seed["channel"],
+                     lambda s=seed: api_related({"id": s["id"], "title": s["title"], "uploader": s["channel"], "limit": "12"}).get("items", [])))
+    for term in [t["t"] for t in profile["terms"][:2]]:
+        jobs.append(("search", term, lambda t=term: api_search({"q": t, "size": "12"}).get("items", [])))
+    if recommend_mod.is_cold(profile) or not jobs:
+        jobs.append(("trending", None, lambda: api_home({"topic": "trending", "page": "1", "size": "24"}).get("items", [])))
+    pools = []
+    ex = ThreadPoolExecutor(max_workers=min(6, len(jobs)))
+    futs = {ex.submit(fn): (src, hint) for src, hint, fn in jobs}
+    done, _pending = fwait(list(futs), timeout=FORYOU_BUDGET)
+    for f in done:
+        try:
+            pools.append((*futs[f], f.result() or []))
+        except Exception as exc:                                    # one failing source must not sink the feed
+            print(f"[foryou] {futs[f][0]} failed: {type(exc).__name__}: {exc}")
+    ex.shutdown(wait=False)
+    return pools
+
+
+def api_foryou(body):
+    profile = recommend_mod.clean_profile((body or {}).get("profile"))
+    limit = max(6, min(48, int((body or {}).get("limit") or 30)))
+    key = ("foryou", recommend_mod.profile_key(profile), limit)
+
+    # the cache holds candidates for everybody with the same taste; "seen" differs per person, so re-rank each time
+    cached = swr(key + ("pools",), 300, lambda: {"pools": _gather_foryou(profile)})
+    pools = cached["pools"]
+    if not any(items for _, _, items in pools):
+        raise ApiError(502, "empty", "Could not gather any videos right now")
+    items = recommend_mod.rank(profile, pools, time.time(), limit=limit)
+    return {"items": items, "cold": recommend_mod.is_cold(profile), "sources": sorted({src for src, _, it in pools if it})}
+
+
 ROUTES = {
     "/api/room/ice": api_room_ice,
+    "/api/spotify/status": api_spotify_status, "/api/spotify/search": _spotify(api_spotify_search),
+    "/api/spotify/resolve": _spotify(api_spotify_resolve), "/api/spotify/collection": _spotify(api_spotify_collection),
+    "/api/spotify/new": _spotify(api_spotify_new), "/api/spotify/artist": _spotify(api_spotify_artist),
+    "/api/spotify/match": api_spotify_match,
     "/api/home": api_home, "/api/feed": api_feed,
     "/api/ping": api_ping, "/api/health": api_ping, "/api/search": api_search,
     "/api/suggest": api_suggest, "/api/refine": api_refine, "/api/video": api_video,
@@ -1550,6 +1680,7 @@ POST_ROUTES = {
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
     "/api/room/leave": lambda b: ROOMS.leave(b),
+    "/api/foryou": api_foryou,
 }
 
 

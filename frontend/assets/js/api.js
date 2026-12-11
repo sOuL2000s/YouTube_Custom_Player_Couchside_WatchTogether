@@ -145,6 +145,29 @@ export async function api(path, params = {}, opts = {}) {
   }
 }
 
+/** POST a JSON body (sent as text/plain so the browser needs no CORS preflight; the server reads it as JSON). */
+export async function apiPost(path, body, { timeout = 60000, wait = true } = {}) {
+  if (!backend.live) {
+    if (!wait) throw new ApiFail('offline', 'Server is not ready yet.', { retryable: true });
+    if (!(await ensureBackend())) throw new ApiFail('offline', 'The server could not be reached.', { retryable: true });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort('timeout'), timeout);
+  try {
+    const res = await fetch(`${backend.base}${path}`, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body ?? {}), signal: ctrl.signal });
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* proxy error pages are HTML */ }
+    if (!res.ok) throw new ApiFail(data?.code || `http_${res.status}`, data?.error || `Request failed (${res.status}).`, { status: res.status, retryable: res.status >= 500 });
+    return data;
+  } catch (err) {
+    if (err instanceof ApiFail) throw err;
+    if (ctrl.signal.reason === 'timeout') throw new ApiFail('timeout', 'That took too long. Please try again.', { retryable: true });
+    backend.live = false;
+    throw new ApiFail('network', 'Could not reach the server. Check your connection.', { retryable: true });
+  } finally { clearTimeout(timer); }
+}
+
 // ------------------------------------------------ metadata (never blocking) --
 const metaCache = new Map();
 const fullCache = new Map();

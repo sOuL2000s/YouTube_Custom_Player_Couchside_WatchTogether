@@ -3,10 +3,10 @@
 // The engines live in rtc.js (calls) and board.js (whiteboard); this file only draws and wires buttons.
 import { h, icon } from './util.js';
 import { on } from './state.js';
-import { R, roomActive, sendReaction } from './room.js';
+import { R, roomActive, sendReaction, iceHasRelay } from './room.js';
 import {
   C, supports, toggleMic, toggleCam, toggleScreen, remoteStreams, localStreams, listDevices,
-  chooseMic, chooseCam, chooseSpeaker, setCallVolume, enableSound, initRtc,
+  chooseMic, chooseCam, chooseSpeaker, setCallVolume, enableSound, initRtc, reconnectAudio, peerInfo,
 } from './rtc.js';
 import { toggleBoard, openBoard, boardOpen, boardUnseen, initBoard } from './board.js';
 import { toast } from './toast.js';
@@ -44,6 +44,8 @@ function build() {
   const spkSel = h('select', { class: 'field slim', 'aria-label': 'Speakers', onChange: (e) => chooseSpeaker(e.target.value) });
   const vol = h('input', { type: 'range', min: '0', max: '100', value: String(Math.round(C.volume * 100)), 'aria-label': 'Volume of everybody else', onInput: (e) => setCallVolume(+e.target.value / 100) });
   const meter = h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i'));
+  const diag = h('div', { class: 'call-diag', 'aria-live': 'polite' });
+  const fixBtn = h('button', { class: 'btn', type: 'button', onClick: () => { reconnectAudio(); closePops(); } }, icon('refresh', 16), 'Reconnect audio');
   const spkRow = h('label', { class: 'field-label' }, 'Speakers', spkSel);
   spkRow.hidden = !supports.sinkId();
   const settingsPop = h('div', { class: 'call-pop settings-pop', id: 'settingsPop', hidden: true, role: 'dialog', 'aria-label': 'Audio and video settings' },
@@ -52,6 +54,7 @@ function build() {
     h('label', { class: 'field-label' }, 'Camera', camSel),
     spkRow,
     h('label', { class: 'field-label' }, 'Volume of others', vol),
+    h('div', { class: 'diag-box' }, h('strong', { class: 'small' }, 'Trouble hearing someone?'), diag, fixBtn),
     h('p', { class: 'muted small' }, 'Tip: wear headphones to avoid echo, especially when you share your screen with sound.'));
 
   const sound = h('button', { class: 'sound-banner', type: 'button', hidden: true, onClick: () => enableSound() }, icon('volume', 18), 'Tap to hear everyone');
@@ -75,7 +78,7 @@ function build() {
 
   const layer = h('div', { id: 'reactLayer', class: 'react-layer', 'aria-hidden': 'true' });
   document.body.append(dock, stage, focus, layer);
-  ui = { mic, cam, screen, react, board, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol };
+  ui = { mic, cam, screen, react, board, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol, diag };
 
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.call-pop, #btnReact, #btnCallSettings')) closePops(); }, true);
   window.addEventListener('keydown', (e) => {
@@ -100,7 +103,7 @@ function togglePop(which) {
   if (wasOpen) return;
   pop.hidden = false;
   (which === 'react' ? ui.react : ui.gear).setAttribute('aria-pressed', 'true');
-  if (which === 'settings') fillDevices();
+  if (which === 'settings') { fillDevices(); paintDiag(); }
   else pop.querySelector('button')?.focus();
 }
 
@@ -194,9 +197,12 @@ function reconcile() {
     t.node.style.setProperty('--hue', w.m.hue);
     t.avatar.textContent = (w.m.name[0] || '?').toUpperCase();
     t.name.textContent = w.kind === 'screen' ? `${w.self ? 'Your' : `${w.m.name}'s`} screen` : (w.self ? `${w.m.name} (you)` : w.m.name);
+    const trouble = w.kind === 'cam' && !w.self && w.media.mic ? troubleOf(w.m) : null;
     t.flags.replaceChildren(...[
       w.kind === 'cam' && !w.media.mic && icon('micOff', 14),
+      trouble && warnIcon(),
       w.kind === 'cam' && w.m.host && icon('crown', 13)].filter(Boolean));
+    t.flags.title = trouble || '';
     if (showVideo) {
       if (t.video.srcObject !== w.stream) { t.video.srcObject = w.stream; t.video.play?.().catch(() => {}); }
     } else if (t.video.srcObject) t.video.srcObject = null;
@@ -207,6 +213,39 @@ function reconcile() {
   ui.stage.hidden = order.length === 0;
   ui.count.textContent = `In call · ${new Set(want.map((w) => w.m.mid)).size}`;
   paintDock();
+  if (!ui.settingsPop.hidden) paintDiag();
+}
+
+const warnIcon = () => { const i = icon('alert', 14); i.classList.add('warn-ic'); return i; };
+
+/** A sentence when something is wrong with the connection to this person (null when all is well). */
+function troubleOf(m) {
+  const i = peerInfo(m.mid);
+  if (!i) return 'Connecting to ' + m.name + '…';
+  if (['failed', 'disconnected', 'closed'].includes(i.state)) return `The connection to ${m.name} dropped. Reconnecting…`;
+  if (['new', 'connecting'].includes(i.state)) return null;                    // give it a moment
+  if (i.hearing === false) return `${m.name}'s microphone is on, but their voice is not arriving. Try “Reconnect audio” in the settings (gear).`;
+  return null;
+}
+
+function describePeer(m) {
+  const i = peerInfo(m.mid);
+  if (!i) return `${m.name}: not connected yet`;
+  const bits = [{ connected: 'connected', connecting: 'connecting…', new: 'connecting…', checking: 'connecting…', disconnected: 'dropped', failed: 'failed', closed: 'closed' }[i.state] || i.state];
+  if (i.state === 'connected') bits.push(i.path === 'relay' ? 'via relay' : i.path === 'direct' ? 'direct' : '');
+  if (i.hearing === true) bits.push('their voice is arriving');
+  else if (i.hearing === false) bits.push('their voice is NOT arriving');
+  return `${m.name}: ${bits.filter(Boolean).join(' · ')}`;
+}
+
+function paintDiag() {
+  if (!ui) return;
+  const others = R.members.filter((m) => m.mid !== R.mid && m.online);
+  const rows = others.map((m) => h('div', { class: `diag-row${troubleOf(m) ? ' bad' : ''}` }, describePeer(m)));
+  if (!rows.length) rows.push(h('div', { class: 'muted small' }, 'Nobody else is in the room yet.'));
+  const stuck = others.some((m) => { const i = peerInfo(m.mid); return i && (i.hearing === false || ['failed', 'disconnected'].includes(i.state)); });
+  if (stuck && !iceHasRelay()) rows.push(h('div', { class: 'muted small' }, 'If this keeps happening, a network between you blocks direct calls. The site owner can fix it for good by adding a TURN relay (see the README).'));
+  ui.diag.replaceChildren(...rows);
 }
 
 function paintSpeaking() {

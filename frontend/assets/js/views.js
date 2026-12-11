@@ -13,6 +13,8 @@ import {
 import { paintPipButtons } from './mini.js';
 import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
 import { renderTorrents } from './torrentui.js';
+import { renderSpotify } from './spotifyui.js';
+import { renderForYouFeed, plays as tastePlays } from './taste.js';
 
 const view = () => $('#view');
 const ids = (arr) => new Set(arr.map((i) => `${i.kind}:${i.id}`));
@@ -61,13 +63,13 @@ const readHome = (t) => { const v = localStorage.getItem(homeKey(t)); try { retu
 const saveHome = (t, items) => { try { localStorage.setItem(homeKey(t), JSON.stringify({ at: Date.now(), items: items.slice(0, 24) })); } catch { /* storage full */ } };
 
 export function renderHome() {
-  let topic = store.get('ytp.homeTopic', 'trending');
-  if (!TOPICS.some((t) => t[0] === topic)) topic = 'trending';
+  let topic = store.get('ytp.homeTopic', null) || (tastePlays() >= 3 ? 'foryou' : 'trending');
+  if (topic !== 'foryou' && !TOPICS.some((t) => t[0] === topic)) topic = 'trending';
   let dead = false, run = 0, retryTimer = null;
   const chips = h('div', { class: 'chips' });
   const body = h('div');
 
-  const paintChips = () => chips.replaceChildren(...TOPICS.map(([id, label]) => chip(label, {
+  const paintChips = () => chips.replaceChildren(...[['foryou', 'For you'], ...TOPICS].map(([id, label]) => chip(label, {
     active: id === topic, onClick: () => { topic = id; store.set('ytp.homeTopic', id); paintChips(); load(); },
   })));
 
@@ -75,6 +77,8 @@ export function renderHome() {
     const my = ++run;
     clearTimeout(retryTimer);
     body.replaceChildren();
+    cleanups.splice(0).forEach((f) => f());
+    if (topic === 'foryou') { cleanups.push(renderForYouFeed(body)); return; }
     if (topic === 'trending' && S.history.length) {
       body.append(h('h2', { class: 'section-title' }, 'Continue watching'),
         h('div', { class: 'grid' }, S.history.slice(0, 4).map((i) => videoCard(i, { showAvatar: true, inHistory: false }))));
@@ -404,6 +408,7 @@ export function renderWatch({ params }) {
   offs.push(on('pip', (popped) => slot.classList.toggle('pip', !!popped)));
   offs.push(on('current', (cur) => {
     if (dead || !cur?.id) return;
+    if (cur.kind === 'spotify') { navigate(href(routes.spotify('play', cur.id)), { replace: true }); return; }    // the room moved on to a Spotify song
     if (cur.kind === 'torrent' && cur.torrent) { navigate(href(routes.torrents('watch', cur.torrent.hash, cur.torrent.file)), { replace: true }); return; }   // the room moved on to a torrent
     if (cur.id !== id) {                                  // auto-advanced to another track: keep URL + details in sync
       id = cur.id;
@@ -557,5 +562,5 @@ export function renderSaved() {
 
 export const VIEWS = {
   home: renderHome, results: renderResults, watch: renderWatch, link: renderLink,
-  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents,
+  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents, spotify: renderSpotify,
 };

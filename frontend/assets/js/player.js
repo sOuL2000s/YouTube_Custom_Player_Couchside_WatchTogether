@@ -1,8 +1,9 @@
 // The playback engine: wraps the YouTube IFrame player and owns "what plays next".
 import { $, h, icon, clear, clamp, watchUrl, thumbFor, uid } from './util.js';
-import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent } from './state.js';
+import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent, isSpotifyItem } from './state.js';
 import { api, getMeta } from './api.js';
 import { createH5 } from './h5.js';
+import { createSpotify, youtubeFor, spotifyUri, splitId, openUrl as spotifyOpenUrl } from './spotify.js';
 import * as tapi from './tapi.js';
 import { toast } from './toast.js';
 import { navigate } from './router.js';
@@ -14,6 +15,7 @@ let yt = null;                 // the ACTIVE engine: the YouTube IFrame player o
 let ytPlayer = null;           // the IFrame player itself
 let ytReady = false;
 let h5 = null;                 // HTML5 <video> adapter, used for torrents
+let sp = null;                 // Spotify embed adapter (see spotify.js)
 let ready = false;             // is the active engine usable?
 let pendingLoad = null;
 let tLoad = 0;                 // counter that invalidates a torrent load that has been superseded
@@ -34,22 +36,27 @@ export const getTorrentCtl = () => tCtl;
 /** Switch the active engine. Only one of them is ever shown and playing. */
 function useEngine(kind) {
   const shell = els.shell;
-  if (kind === 'h5') {
-    if (yt === ytPlayer && ytReady) { try { ytPlayer.pauseVideo(); } catch { /* ignore */ } }
-    yt = h5; ready = true;
-  } else {
-    if (h5 && yt === h5) { try { h5.unload(); } catch { /* ignore */ } }
-    stopTorrentWatch();
-    yt = ytPlayer; ready = ytReady;
+  const next = kind === 'h5' ? h5 : kind === 'spotify' ? sp : ytPlayer;
+  // whatever played before must be silent now
+  if (yt && yt !== next) {
+    try {
+      if (yt === ytPlayer) { if (ytReady) ytPlayer.pauseVideo(); }
+      else if (yt === h5) h5.unload();
+      else if (yt === sp) sp.unload();
+    } catch { /* ignore */ }
   }
+  if (kind === 'h5') { yt = h5; ready = true; }
+  else if (kind === 'spotify') { stopTorrentWatch(); yt = sp; ready = !!sp; }
+  else { stopTorrentWatch(); yt = ytPlayer; ready = ytReady; }
   if (shell) shell.dataset.engine = kind;
+  document.body.dataset.engine = kind;
 }
 
 /**
  * Watch Together plugs in here (see room.js) so that this file stays free of networking code.
  * Every hook is optional; with no room active nothing below changes behaviour.
  */
-export const hooks = { active: () => false, load: null, ended: null };
+export const hooks = { active: () => false, load: null, ended: null, detach: null, reattach: null };
 
 // ------------------------------------------------------------- bootstrap --
 function loadYouTubeApi() {
@@ -67,12 +74,25 @@ function loadYouTubeApi() {
 }
 
 export function initPlayer() {
-  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay'), video: $('#h5Video') };
+  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay'), video: $('#h5Video'), sp: $('#spHost') };
   if (els.video) {
     h5 = createH5(els.video, {
       onState: onStateChange,
       onRate: (e) => { saveSettings({ rate: e.data }); emit('player:rate', e.data); },
       onError: onH5Error,
+    });
+  }
+  if (els.sp) {
+    sp = createSpotify(els.sp, {
+      onState: (e) => { if (yt === sp) onStateChange(e); },
+      onError: onSpotifyError,
+      onPreview: onSpotifyPreview,
+      onMeta: ({ duration }) => {
+        if (yt !== sp || !S.current || S.current.duration === Math.round(duration) || splitId(S.current.id)?.type !== 'track') return;
+        S.current.duration = Math.round(duration);
+        persistCurrent();
+        emit('current', S.current);
+      },
     });
   }
   loadYouTubeApi().then(createPlayer).catch(() => {
@@ -83,6 +103,7 @@ export function initPlayer() {
     });
   });
   setInterval(tick, 250);
+  if (S.current?.restored && isSpotifyItem(S.current)) loadSpotify(S.current, { start: S.current.start || 0, autoplay: false });   // reloaded page: show the song again, paused
   bindMediaSession();
   on('settings', applyNativeFlags);
   keepShortcutsAlive();
@@ -116,7 +137,7 @@ function createPlayer() {
 
 function onReady() {
   ytReady = true;
-  if (yt !== h5) { yt = ytPlayer; ready = true; }
+  if (yt !== h5 && yt !== sp) { yt = ytPlayer; ready = true; }
   S.ui.playerReady = true;
   try {
     ytPlayer.setVolume(S.settings.volume);
@@ -126,7 +147,7 @@ function onReady() {
     const p = pendingLoad;
     pendingLoad = null;
     p();
-  } else if (S.current?.restored && !isTorrent(S.current)) {
+  } else if (S.current?.restored && !isTorrent(S.current) && !isSpotifyItem(S.current)) {
     try { ytPlayer.cueVideoById({ videoId: S.current.id, startSeconds: S.current.start || 0 }); } catch { /* ignore */ }
   }
   emit('player:ready');
@@ -250,7 +271,7 @@ export function clearOverlay() {
 }
 
 export function openOnYouTube(item = S.current) {
-  if (!item || isTorrent(item)) return;
+  if (!item || isTorrent(item) || isSpotifyItem(item)) return;
   let t = 0;
   try { t = ready ? yt.getCurrentTime() : 0; } catch { /* ignore */ }
   window.open(watchUrl(item.id, t > 5 ? t : 0), '_blank', 'noopener');
@@ -259,6 +280,7 @@ export function openOnYouTube(item = S.current) {
 // ----------------------------------------------------------------- loading --
 function loadNow({ id, start = 0, end = null, autoplay = true }) {
   if (isTorrent(S.current) && S.current.id === id) return loadTorrent(S.current, { start, autoplay });
+  if (isSpotifyItem(S.current) && S.current.id === id) return loadSpotify(S.current, { start, autoplay });
   tLoad++;                                              // a torrent that is still connecting must not take over
   const run = () => {
     if (yt !== ytPlayer || !ready) useEngine('yt');
@@ -295,7 +317,7 @@ function loadNow({ id, start = 0, end = null, autoplay = true }) {
 function isGeneric(title) { return !title || title === 'YouTube video'; }
 
 async function ensureMeta(id) {
-  if (isTorrent(S.current)) return;
+  if (isTorrent(S.current) || isSpotifyItem(S.current)) return;
   const m = await getMeta(id);
   if (!m || S.current?.id !== id) return;
   const patch = {};
@@ -312,9 +334,28 @@ async function ensureMeta(id) {
 /**
  * Play a video. opts: start/end seconds, keepCtx (stay inside the current playlist), fromBack, autoplay.
  */
+let matchSeq = 0;                                      // invalidates a "find the YouTube version" lookup that was superseded
+
+/** Play a Spotify song through its YouTube twin: whole song, no Spotify account, and it stays in sync in a room. */
+async function playViaYouTube(item, opts) {
+  const mine = ++matchSeq;
+  const slow = setTimeout(() => { if (mine === matchSeq) toast('Finding the full song…', { timeout: 3000 }); }, 700);
+  const twin = await youtubeFor(item);
+  clearTimeout(slow);
+  if (mine !== matchSeq) return;                       // something else was started meanwhile
+  if (twin) return playItem({ ...twin, thumbnail: twin.thumbnail || item.thumbnail }, { ...opts, matched: true });
+  toast("Couldn't find a full version on YouTube. Playing it in Spotify instead.", { timeout: 5000 });
+  playItem(item, { ...opts, matched: true, via: 'spotify' });
+}
+
 export function playItem(raw, opts = {}) {
   const item = normItem(raw);
   if (!item) return;
+  if (!opts.matched) matchSeq++;
+  if (isSpotifyItem(item) && !opts.matched && (opts.via || S.settings.spotifyVia) === 'youtube' && splitId(item.id)?.type === 'track') {
+    playViaYouTube(item, opts);
+    return;
+  }
   const { start = null, end = null, keepCtx = false, fromBack = false, autoplay = true } = opts;
   const basis = S.current?.id || null;
 
@@ -342,7 +383,7 @@ export function playItem(raw, opts = {}) {
   loadNow({ id: item.id, start: start || 0, end, autoplay });
   emit('current', S.current);
   updateMediaSession();
-  if (isGeneric(item.title) && !isTorrent(item)) ensureMeta(item.id);
+  if (isGeneric(item.title) && !isTorrent(item) && !isSpotifyItem(item)) ensureMeta(item.id);
   scheduleRelated();
   if (!opts.fromRoom && hooks.active() && hooks.load) {
     hooks.load(S.current, { start: start || 0, auto: !!opts.auto, basis, autoplay });
@@ -693,12 +734,12 @@ export function enqueue(items, { next = false } = {}) {
 // ------------------------------------------------------------------ related --
 function scheduleRelated() {
   clearTimeout(relatedTimer);
-  if (isTorrent(S.current)) { S.related = { for: S.current.id, items: [] }; emit('related'); return; }
+  if (isTorrent(S.current) || isSpotifyItem(S.current)) { S.related = { for: S.current.id, items: [] }; emit('related'); return; }
   relatedTimer = setTimeout(() => loadRelated(S.current), 1500);
 }
 
 export async function loadRelated(item, { force = false } = {}) {
-  if (!item || !item.id || isTorrent(item)) return;
+  if (!item || !item.id || isTorrent(item) || isSpotifyItem(item)) return;
   if (!force && S.related.for === item.id && !S.related.error) return;
   S.related = { for: item.id, items: [], loading: true };
   emit('related');
@@ -715,7 +756,7 @@ export async function loadRelated(item, { force = false } = {}) {
 
 async function nextRelated() {
   const cur = S.current;
-  if (!cur || isTorrent(cur)) return null;
+  if (!cur || isTorrent(cur) || isSpotifyItem(cur)) return null;
   if (!(S.related.for === cur.id && S.related.items.length)) {
     try {
       const r = await api('/api/related', { id: cur.id, title: cur.title, uploader: cur.channel, limit: 15 }, { timeout: 40000 });
@@ -742,6 +783,59 @@ function stopTorrentWatch() {
 
 function setTorrentStatus(text, sub = '') {
   emit('torrent:status', { text, sub, ctl: tCtl });
+}
+
+// ----------------------------------------------------------------- Spotify --
+function loadSpotify(item, { start = 0, autoplay = true } = {}) {
+  const my = ++tLoad;
+  stopTorrentWatch();
+  useEngine('spotify');
+  clearOverlay();
+  clearTimeout(stallTimer);
+  const uri = spotifyUri(item.id);
+  if (!uri || !sp) return;
+  sp.load(uri, { start, autoplay, kind: splitId(item.id).type });
+  if (autoplay) {
+    stallTimer = setTimeout(() => {
+      if (my !== tLoad || S.current?.id !== item.id || [PLAYING, PAUSED, BUFFERING].includes(S.ui.state)) return;
+      showOverlay({
+        icon: 'play', title: 'Press play to start',
+        text: 'Your browser blocked autoplay, or Spotify is slow to respond.',
+        actions: [
+          { label: 'Play', primary: true, onClick: () => { clearOverlay(); try { sp.playVideo(); } catch { /* ignore */ } } },
+          { label: 'Open in Spotify', onClick: () => window.open(spotifyOpenUrl(item.id), '_blank', 'noopener') },
+        ],
+      });
+    }, 9000);
+  }
+}
+
+function onSpotifyError(kind) {
+  if (yt !== sp || !S.current) return;
+  if (kind === 'autoplay') {
+    showOverlay({ icon: 'play', title: 'Press play to start', text: 'Your browser needs a click before it will play sound.',
+      actions: [{ label: 'Play', primary: true, onClick: () => { clearOverlay(); try { sp.playVideo(); } catch { /* ignore */ } } }] });
+    return;
+  }
+  showOverlay({
+    icon: 'alert', title: "Spotify's player couldn't load",
+    text: 'Check your connection, or whether an ad-blocker / firewall is blocking spotify.com.',
+    actions: [
+      { label: 'Try again', primary: true, onClick: () => { const c = S.current; if (c) loadSpotify(c, { start: S.ui.time || 0, autoplay: true }); } },
+      { label: 'Open in Spotify', onClick: () => window.open(spotifyOpenUrl(S.current.id), '_blank', 'noopener') },
+      hasNext() && { label: 'Skip', onClick: () => { clearOverlay(); playNext({ auto: true }); } },
+    ].filter(Boolean),
+  });
+}
+
+/** Without a Spotify login in this browser the embed plays a 30 second clip: say so, and offer the full song. */
+function onSpotifyPreview() {
+  const cur = S.current;
+  if (!isSpotifyItem(cur) || yt !== sp) return;
+  toast('Spotify is only playing a 30-second preview, because nobody is logged in to Spotify in this browser.', {
+    timeout: 14000,
+    action: { label: 'Play full song', onClick: () => { if (S.current?.id === cur.id) playItem(cur, { via: 'youtube', force: true, keepCtx: true, start: 0 }); } },
+  });
 }
 
 async function loadTorrent(item, { start = 0, autoplay = true }) {
@@ -863,6 +957,70 @@ function onH5Error(e) {
   }
 }
 
+// ------------------------------------------------------------ closing the player --
+/**
+ * The miniplayer's X, the way YouTube and every music player does it: stop whatever is playing and empty the player
+ * (current video / track, the queue, the playlist being played through). Undo brings it all back, paused.
+ *
+ * Inside a Watch Together room the video and the queue belong to everybody, so closing only stops it for *you*:
+ * the shared queue is left alone, and "Rejoin" puts you back on the room's video.
+ */
+export function closePlayer() {
+  const inRoom = hooks.active();
+  if (!S.current?.id && !S.native) { saveSettings({ miniHidden: true }); syncShell(); return false; }
+  const snap = {
+    current: S.current ? { ...S.current } : null, pos: S.ui.time || 0,
+    queue: inRoom ? null : S.queue.slice(), queueCur: S.queueCur, ctx: S.ctx, native: S.native, back: S.back.slice(),
+  };
+
+  // 1) nothing may start playing behind our back: pending loads, torrent connections, retry / skip timers
+  tLoad++;
+  pendingLoad = null;
+  clearTimeout(stallTimer); clearInterval(skipTimer); clearTimeout(relatedTimer);
+  if (inRoom) hooks.detach?.();                       // before the player reports "paused": that must not pause the room
+
+  // 2) silence every engine
+  try { if (ytReady) ytPlayer.stopVideo(); } catch { /* ignore */ }
+  try { h5?.unload(); } catch { /* ignore */ }
+  try { sp?.unload(); } catch { /* ignore */ }
+  stopTorrentWatch();
+  emit('torrent:status', { text: '', sub: '', ctl: null });
+  useEngine('yt');
+  clearOverlay();
+
+  // 3) empty the player
+  S.current = null; S.native = null; S.ctx = null; S.back = []; S.queueCur = null;
+  S.related = { for: null, items: [] };
+  S.ui.state = -1; S.ui.time = 0; S.ui.dur = 0; S.ui.pip = false;
+  rateAppliedFor = null;
+  persistCurrent();
+  persistCtx();
+  if (!inRoom) queue.clear();
+  emit('current', null);
+  emit('ctx');
+  emit('related');
+  emit('player:state', -1);
+  emit('pip', false);
+  updateMediaSession();
+  if (S.ui.route === 'watch') navigate(S.ui.lastPage && !/^\/(watch|torrents\/watch|spotify\/watch)/.test(S.ui.lastPage) ? S.ui.lastPage : '/', { replace: true });
+  syncShell();
+
+  toast(inRoom ? 'Stopped for you. The room keeps playing.' : (snap.queue?.length ? 'Player closed and queue cleared' : 'Player closed'), {
+    timeout: 7000,
+    action: {
+      label: inRoom ? 'Rejoin' : 'Undo',
+      onClick: () => {
+        if (inRoom) { hooks.reattach?.(); return; }
+        if (snap.ctx && !snap.ctx.native) setCtx(snap.ctx);
+        S.back = snap.back;
+        if (snap.current) playItem(snap.current, { start: snap.pos || null, autoplay: false, force: true, keepCtx: true });
+        if (snap.queue?.length) { queue.restore(snap.queue); S.queueCur = snap.queueCur; emit('queue'); }
+      },
+    },
+  });
+  return true;
+}
+
 // ----------------------------------------------------------------- the shell --
 const isNarrow = () => window.matchMedia('(max-width: 1000px)').matches;
 
@@ -871,6 +1029,7 @@ export function currentWatchHref() {
   const c = S.current;
   if (!c?.id) return null;
   if (isTorrent(c)) return href(routes.torrents('watch', c.torrent.hash, c.torrent.file));
+  if (isSpotifyItem(c)) return href(routes.spotify('play', c.id));
   return href(routes.watch({
     id: c.id, list: S.ctx && !S.ctx.native ? S.ctx.id : null, index: S.ctx && S.ctx.index >= 0 ? S.ctx.index + 1 : null,
   }));
@@ -939,11 +1098,12 @@ export function syncShell() {
 
 // -------------------------------------------------------------- media session --
 function updateMediaSession() {
-  if (!('mediaSession' in navigator) || !S.current?.id) return;
+  if (!('mediaSession' in navigator)) return;
+  if (!S.current?.id) { try { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; } catch { /* ignore */ } return; }
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: S.current.title || 'YouTube video', artist: S.current.channel || '',
-      artwork: isTorrent(S.current) ? [] : [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
+      title: S.current.title || (isSpotifyItem(S.current) ? 'Spotify' : 'YouTube video'), artist: S.current.channel || '',
+      artwork: isTorrent(S.current) ? [] : isSpotifyItem(S.current) ? (S.current.thumbnail ? [{ src: S.current.thumbnail, sizes: '300x300' }] : []) : [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
     });
   } catch { /* ignore */ }
 }

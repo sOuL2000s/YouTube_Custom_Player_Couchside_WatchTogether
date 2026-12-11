@@ -4,7 +4,7 @@ import { S, on, emit, loadPersisted, saveSettings } from './state.js';
 import { onRoute, startRouter, importLocationPath } from './router.js';
 import { ensureBackend } from './api.js';
 import { VIEWS } from './views.js';
-import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, getYT, isReady, playItem, togglePip, openWatchPage } from './player.js';
+import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, getYT, isReady, playItem, togglePip, openWatchPage, closePlayer } from './player.js';
 import { initControls, toggleQueue } from './controls.js';
 import { initSearch, focusSearch, setSearchText } from './search.js';
 import { initWakeup } from './wakeup.js';
@@ -12,6 +12,7 @@ import { initMini } from './mini.js';
 import { initRoomUI, openRoomDialog, closeDrawer as closeRoomDrawer } from './roomui.js';
 import { initCallUI, callKey } from './callui.js';
 import { closeMenu } from './ui.js';
+import { initTaste } from './taste.js';
 
 let cleanup = null;
 let renderSeq = 0;
@@ -34,13 +35,13 @@ function renderRoute(r) {
   closeMenu();
   cleanup?.();
   cleanup = null;
-  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch');     // a torrent player page behaves like a watch page
+  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch') || (r.name === 'spotify' && r.segs[1] === 'play');     // a torrent / Spotify player page behaves like a watch page
   S.ui.route = watching ? 'watch' : r.name;
   if (watching) S.ui.pip = false;                    // opening a watch page always shows the full player
   else { S.ui.pip = !!(S.current?.id || S.native); S.ui.lastPage = r.path || '/'; }   // where the miniplayer sends you back to
-  const torrentMode = r.name === 'torrents';
-  if (torrentMode !== (S.ui.mode === 'torrent')) { S.ui.mode = torrentMode ? 'torrent' : 'yt'; emit('mode', S.ui.mode); }
-  if (torrentMode) saveSettings({ mode: 'torrent' }); else if (S.settings.mode !== 'yt') saveSettings({ mode: 'yt' });
+  const mode = r.name === 'torrents' ? 'torrent' : r.name === 'spotify' ? 'spotify' : 'yt';
+  if (mode !== S.ui.mode) { S.ui.mode = mode; emit('mode', S.ui.mode); }
+  if (S.settings.mode !== mode) saveSettings({ mode });
   document.body.dataset.mode = S.ui.mode;
   document.body.dataset.route = S.ui.route;
   emit('pip', S.ui.pip);
@@ -56,9 +57,10 @@ function renderRoute(r) {
     $('#view').append(h('div', { class: 'error-box' }, icon('alert', 40), h('h3', null, 'Something broke on this page'), h('p', null, String(err.message || err)), h('button', { class: 'btn btn-primary', onClick: () => location.reload() }, 'Reload')));
   }
   if (r.name === 'torrents' && r.segs[1] === 'search') setSearchText(r.segs.slice(2).join('/'));
+  else if (r.name === 'spotify') setSearchText(r.segs[1] === 'search' ? r.segs.slice(2).join('/') : '');
   else if (r.name !== 'results') setSearchText('');
   else setSearchText(r.params.q || '');
-  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
+  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', spotify: 'Spotify – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   window.scrollTo(0, 0);
   requestAnimationFrame(syncShell);
@@ -78,6 +80,7 @@ function init() {
   initMini();
   initRoomUI();
   initCallUI();
+  initTaste();
 
   $('#btnTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
   $('#btnMenu').addEventListener('click', () => {
@@ -93,7 +96,7 @@ function init() {
   // mini player controls (dragging / click-to-expand lives in mini.js)
   $('#miniClose').addEventListener('click', () => {
     if (S.ui.route === 'watch') togglePip(false);                         // popped out of the watch page: just put it back
-    else { saveSettings({ miniHidden: true }); syncShell(); }
+    else closePlayer();                                                   // like YouTube: stop, and clear the player and the queue
   });
   $('#miniOpen').addEventListener('click', openWatchPage);
   $('#miniPlay').addEventListener('click', togglePlay);
@@ -118,7 +121,7 @@ function init() {
   importLocationPath();
   startRouter();
   ensureBackend();                                   // start waking the server immediately; also hides the lag later
-  window.__app = { S, playItem, getYT, isReady };    // handy for debugging / tests
+  window.__app = { S, playItem, getYT, isReady, taste: import('./taste.js') };    // handy for debugging / tests
 }
 
 // -------------------------------------------------------------- shortcuts --

@@ -24,6 +24,7 @@
   </div>
   <div id="modeSwitch" class="mode-switch" role="tablist" aria-label="Mode">
     <a id="modeYt" class="mode-tab" role="tab" href="#/" data-mode="yt">YouTube</a>
+    <a id="modeSp" class="mode-tab" role="tab" href="#/spotify" data-mode="spotify">Spotify</a>
     <a id="modeBt" class="mode-tab" role="tab" href="#/torrents" data-mode="torrent">Torrents</a>
   </div>
   <form id="searchForm" class="search" role="search" autocomplete="off">
@@ -47,6 +48,9 @@
   <a class="nav-item only-torrent" data-route="torrents" href="#/torrents"><span data-icon="search"></span><span class="nav-label">Find torrents</span></a>
   <a class="nav-item only-torrent" data-route="torrents-open" href="#/torrents/open"><span data-icon="link"></span><span class="nav-label">Open magnet / file</span></a>
   <a class="nav-item only-torrent" data-route="torrents-transfers" href="#/torrents/transfers"><span data-icon="download"></span><span class="nav-label">Transfers</span></a>
+  <a class="nav-item only-spotify" data-route="spotify" href="#/spotify"><span data-icon="home"></span><span class="nav-label">Spotify home</span></a>
+  <a class="nav-item only-spotify" data-route="spotify-search" href="#/spotify/search"><span data-icon="search"></span><span class="nav-label">Search Spotify</span></a>
+  <a class="nav-item only-spotify" data-route="spotify-open" href="#/spotify/open"><span data-icon="link"></span><span class="nav-label">Open a Spotify link</span></a>
   <a class="nav-item only-yt" data-route="home" href="#/"><span data-icon="home"></span><span class="nav-label">Home</span></a>
   <a class="nav-item only-yt" data-route="history" href="#/history"><span data-icon="history"></span><span class="nav-label">History</span></a>
   <a class="nav-item only-yt" data-route="saved" href="#/saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
@@ -58,6 +62,7 @@
 <div id="playerShell" class="empty" data-mode="hidden">
   <div class="player-frame">
     <div id="ytHost"></div>
+    <div id="spHost" class="sp-host"></div>
     <video id="h5Video" class="h5-video" playsinline preload="auto" crossorigin="anonymous"></video>
     <div id="playerOverlay" class="player-overlay" hidden></div>
     <button id="miniHit" class="mini-hit" aria-label="Expand player" title="Click to expand"></button>
@@ -65,7 +70,7 @@
   <div class="mini-bar">
     <button id="miniPlay" class="icon-btn" aria-label="Play / pause" title="Play / pause" data-icon="pause"></button>
     <button id="miniOpen" class="icon-btn" aria-label="Expand" title="Expand" data-icon="expand"></button>
-    <button id="miniClose" class="icon-btn" aria-label="Hide mini player" title="Hide" data-icon="x"></button>
+    <button id="miniClose" class="icon-btn" aria-label="Close player" title="Close player (stops playback and clears the queue)" data-icon="x"></button>
   </div>
 </div>
 

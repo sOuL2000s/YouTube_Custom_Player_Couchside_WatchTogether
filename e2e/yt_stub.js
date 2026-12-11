@@ -37,6 +37,7 @@
     cueVideoById(a) { a = typeof a === 'string' ? { videoId: a } : a; this._go(a.videoId, a.startSeconds, false); }
     playVideo() { if (this.blockAutoplay) return; if (this.state === ENDED) this.pos = 0; if (this.state !== PLAYING) { this.since = Date.now(); this._set(PLAYING); } }
     pauseVideo() { if (this.state === PLAYING || this.state === BUFFERING) { this.pos = this.getCurrentTime(); this._set(PAUSED); } }
+    stopVideo() { this.pos = 0; this._set(5); }
     seekTo(t) {
       const was = this.state === PLAYING;
       this.pos = Math.max(0, Math.min(DURATION, t)); this.since = Date.now();

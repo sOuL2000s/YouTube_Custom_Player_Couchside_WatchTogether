@@ -161,12 +161,47 @@ def sanitize_torrent_item(raw):
     }
 
 
+SPOTIFY_ID_RE = re.compile(r"^sp_(track|album|playlist|artist|show|episode)_[A-Za-z0-9]{22}$")
+SPOTIFY_IMG_HOSTS = ("i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com",
+                     "thumbnail-cdn.spotifycdn.com", "t.scdn.co", "seed-mix-image.spotifycdn.com", "lineup-images.scdn.co",
+                     "wrapped-images.spotifycdn.com", "mosaic.spotifycdn.com")
+
+
+def sanitize_spotify_item(raw):
+    """A Spotify track / album / playlist shared in a room. Everyone plays it in their own Spotify embed."""
+    vid = raw.get("id")
+    if not isinstance(vid, str) or not SPOTIFY_ID_RE.match(vid):
+        return None
+    thumb = raw.get("thumbnail")
+    if isinstance(thumb, str) and len(thumb) <= 300:
+        try:
+            u = urllib.parse.urlsplit(thumb)
+            thumb = thumb if u.scheme == "https" and (u.hostname or "") in SPOTIFY_IMG_HOSTS else None
+        except ValueError:
+            thumb = None
+    else:
+        thumb = None
+    typ = vid.split("_", 2)[1]
+    sp = raw.get("spotify") if isinstance(raw.get("spotify"), dict) else {}
+    artists = [clean_text(a, 80) for a in (sp.get("artists") or [])[:6]] if isinstance(sp.get("artists"), list) else []
+    return {
+        "kind": "spotify", "id": vid,
+        "title": clean_text(raw.get("title"), 200), "channel": clean_text(raw.get("channel"), 120),
+        "channel_id": None, "channel_handle": None,
+        "duration": _int_or_none(raw.get("duration"), 0, 10 ** 7), "thumbnail": thumb,
+        "live_status": None, "is_short": False, "view_count": None, "timestamp": None,
+        "spotify": {"type": typ, "id": vid.split("_", 2)[2], "artists": [a for a in artists if a]},
+    }
+
+
 def sanitize_item(raw):
     if not isinstance(raw, dict):
         return None
     vid = raw.get("id")
     if raw.get("kind") == "torrent":
         return sanitize_torrent_item(raw)
+    if raw.get("kind") == "spotify":
+        return sanitize_spotify_item(raw)
     if not isinstance(vid, str) or not VIDEO_ID_RE.match(vid):
         return None
     live = raw.get("live_status")

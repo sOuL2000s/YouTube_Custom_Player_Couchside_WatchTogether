@@ -97,7 +97,7 @@ export function initControls() {
     q('#nowTitle').textContent = c?.title || (c?.id ? 'Loading…' : 'Nothing playing');
     q('#nowSub').textContent = c?.channel || '';
     const img = q('#nowThumb');
-    if (c?.id && c.kind !== 'torrent') { img.src = c.thumbnail || thumbFor(c.id); img.hidden = false; } else img.hidden = true;
+    if (c?.id && c.kind !== 'torrent' && (c.kind !== 'spotify' || c.thumbnail)) { img.src = c.thumbnail || thumbFor(c.id); img.hidden = false; } else img.hidden = true;
     document.title = c?.title ? `${c.title} – Couchside` : 'Couchside';
   };
   on('current', paintNow);

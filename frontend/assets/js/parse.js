@@ -143,6 +143,7 @@ export const routes = {
   history: () => '/history',
   saved: () => '/saved',
   room: (code) => `/room/${enc(code)}`,
+  spotify: (...parts) => `/spotify${parts.filter((p) => p !== '' && p != null).map((p) => `/${enc(String(p))}`).join('')}`,
   torrents: (...parts) => `/torrents${parts.filter((p) => p !== '' && p != null).map((p) => `/${enc(String(p))}`).join('')}`,
 };
 
