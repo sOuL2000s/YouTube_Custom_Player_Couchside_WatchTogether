@@ -25,6 +25,8 @@ import urllib.parse
 import uuid
 import zipfile
 
+import ytdl_env
+
 try:
     import yt_dlp
 except Exception:  # pragma: no cover
@@ -60,7 +62,8 @@ def available():
 
 
 def status():
-    return {"available": yt_dlp is not None, "ffmpeg": bool(_cfg["ffmpeg"]()), "needs_key": bool(KEY),
+    return {"available": yt_dlp is not None, "ffmpeg": bool(_cfg["ffmpeg"]()), "needs_key": bool(KEY), **ytdl_env.describe(),
+            "cookies": bool(_cfg["cookie"]), "proxy": bool(_cfg["proxy"]),
             "max_items": MAX_ITEMS, "max_minutes": MAX_MIN}
 
 
@@ -114,6 +117,7 @@ def _opts(job, extra):
         o["cookiefile"] = _cfg["cookie"]
     if _cfg["proxy"]:
         o["proxy"] = _cfg["proxy"]
+    o.update(ytdl_env.base_options())
     o.update(extra)
     return o
 
@@ -146,11 +150,35 @@ def _fetch_one(job, vid, title, kind, fmt, quality, base=0.0, span=1.0):
     sub = os.path.join(job["dir"], vid)
     os.makedirs(sub, exist_ok=True)
     job["dir_now"] = sub
-    opts = _opts({**job, "dir": sub}, {**plan, "progress_hooks": [_hook(job, base, span)],
-                                       "postprocessor_hooks": [lambda d: job.update(state="processing") if d.get("status") == "started" else None]})
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)
+    last = None
+    info = None
+    for clients in ytdl_env.client_sets(with_cookies=bool(_cfg["cookie"])):
+        if job["cancel"]:
+            raise _Cancelled()
+        extra = {**plan, "progress_hooks": [_hook(job, base, span)],
+                 "postprocessor_hooks": [lambda d: job.update(state="processing") if d.get("status") == "started" else None]}
+        if clients:
+            extra["extractor_args"] = ytdl_env.base_options(clients).get("extractor_args", {})
+        opts = _opts({**job, "dir": sub}, extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)
+            if info is not None:
+                break
+        except _Cancelled:
+            raise
+        except Exception as exc:
+            last = exc
+            if not ytdl_env.looks_blocked(exc):
+                raise                                   # private / removed / too long: another client will not help
+            print(f"[dl] {vid}: client {clients or 'default'} failed: {str(exc).splitlines()[-1][:140]}")
+            for f in os.listdir(sub):                   # drop half-written parts before the next attempt
+                if f.endswith((".part", ".ytdl", ".temp")):
+                    try: os.remove(os.path.join(sub, f))
+                    except OSError: pass
     if info is None:
+        if last is not None:
+            raise last
         raise RuntimeError("This item is not available (live, too long or blocked).")
     name = None
     for f in sorted(os.listdir(sub)):
@@ -165,8 +193,10 @@ def _human_error(exc):
     t = str(exc)
     t = re.sub(r"\x1b\[[0-9;]*m", "", t)
     low = t.lower()
-    if "sign in to confirm" in low or "not a bot" in low:
-        return "YouTube asked this server to prove it is not a bot. Try again later (the server operator can add cookies, see README)."
+    if ytdl_env.looks_blocked(exc) and "format is not available" not in low or "sign in to confirm" in low:
+        return ("YouTube is blocking this server's address (common on free cloud hosts like Render). "
+                "Fix: set YT_COOKIES (a cookies.txt from a throwaway account) or YT_PROXY on the server, "
+                "or run Couchside on your own computer. See the README, section \"Downloads on cloud hosts\".")
     if "private" in low or "unavailable" in low or "removed" in low:
         return "This video is unavailable, private or removed."
     if "age" in low and "restrict" in low:

@@ -78,6 +78,7 @@ import recommend as recommend_mod
 import innertube
 import rooms as rooms_mod
 import media_dl
+import ytdl_env
 import torrent_api
 import torrent_engine
 import torrent_search
@@ -538,23 +539,35 @@ def ytdlp_extract(url, *, flat=True, items=None, comments=None, slots=None):
         opts["cookiefile"] = COOKIE_FILE
     if PROXY:
         opts["proxy"] = PROXY
+    yt_args = opts["extractor_args"].get("youtube")
+    opts.update({k: v for k, v in ytdl_env.base_options().items() if k != "extractor_args"})
+    if ytdl_env.base_options().get("extractor_args", {}).get("youtube"):
+        opts["extractor_args"]["youtube"] = {**(yt_args or {}), **ytdl_env.base_options()["extractor_args"]["youtube"]}
     pool = slots or _extract_slots
     if not pool.acquire(timeout=SLOT_WAIT):
         raise ApiError(503, "busy", "The server is busy right now. Trying again in a moment.", detail="all extraction slots in use")
     try:
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if info is None:
-                    raise ApiError(404, "not_found", "That item is not available on YouTube.")
-                if flat and "entries" in info and info["entries"] is not None:
-                    info = dict(info)
-                    info["entries"] = list(info["entries"])  # drain lazily-produced entries
-                return info
-        except ApiError:
-            raise
-        except Exception as exc:  # DownloadError, ExtractorError, socket errors ...
-            raise translate_error(exc)
+        last = None
+        for clients in ([None] if flat else ytdl_env.client_sets(with_cookies=bool(COOKIE_FILE))[:3]):
+            o = opts
+            if clients:                                    # the default clients were blocked: try others, one by one
+                o = {**opts, "extractor_args": {**opts["extractor_args"], "youtube": {**opts["extractor_args"].get("youtube", {}), "player_client": clients}}}
+            try:
+                with yt_dlp.YoutubeDL(o) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    if info is None:
+                        raise ApiError(404, "not_found", "That item is not available on YouTube.")
+                    if flat and "entries" in info and info["entries"] is not None:
+                        info = dict(info)
+                        info["entries"] = list(info["entries"])  # drain lazily-produced entries
+                    return info
+            except ApiError:
+                raise
+            except Exception as exc:  # DownloadError, ExtractorError, socket errors ...
+                last = exc
+                if flat or not ytdl_env.looks_blocked(exc) or "playlist" in str(exc).lower():
+                    break
+        raise translate_error(last)
     finally:
         pool.release()
 
@@ -2098,6 +2111,7 @@ def main():
     print(f"Couchside running at http://localhost:{PORT}")
     print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}; "
           f"ffmpeg (compatibility mode): {torrent_engine.find_ffmpeg() or 'missing (pip install imageio-ffmpeg)'}")
+    print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; downloads may fail)'}")
     print(f"  downloads: {'ready' if media_dl.available() else 'need yt-dlp'}; mp3/mp4 conversion {'on' if torrent_engine.find_ffmpeg() else 'off (pip install imageio-ffmpeg)'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"
           f"{'  cookies: on' if COOKIE_FILE else ''}{'  proxy: on' if PROXY else ''}")

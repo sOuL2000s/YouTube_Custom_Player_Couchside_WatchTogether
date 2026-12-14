@@ -27,6 +27,17 @@ class FakeYDL:
         return {"id": vid, "title": f"Title {vid}"}
 
 
+class ClientFussyYDL(FakeYDL):
+    """Blocked on yt-dlp's default clients, fine on the 'tv' ones: the fallback must find its way."""
+    tried = []
+    def extract_info(self, url, download=True):
+        clients = self.opts.get("extractor_args", {}).get("youtube", {}).get("player_client")
+        ClientFussyYDL.tried.append(clients)
+        if not clients:
+            raise RuntimeError("ERROR: [youtube] abc: Failed to extract any player response; please report this issue")
+        return super().extract_info(url, download)
+
+
 class Handler:
     def __init__(self, headers=None):
         self.headers, self.sent, self.wfile, self.code = headers or {}, [], io.BytesIO(), None
@@ -91,6 +102,31 @@ class T(unittest.TestCase):
         self.assertEqual(len(zipfile.ZipFile(io.BytesIO(h.wfile.getvalue())).namelist()), 250)
         left = [d for d in os.listdir(media_dl._jobs[r["job"]]["dir"])]
         self.assertEqual(left, ["bundle.zip"])
+
+    def test_blocked_default_client_falls_back_to_others(self):
+        saved = media_dl.yt_dlp
+        media_dl.yt_dlp = types.SimpleNamespace(YoutubeDL=ClientFussyYDL, utils=saved.utils)
+        ClientFussyYDL.tried = []
+        try:
+            s = wait(media_dl.start({"id": "fffffffffff", "kind": "audio", "fmt": "mp3", "title": "t"})["job"])
+        finally:
+            media_dl.yt_dlp = saved
+        self.assertEqual(s["state"], "done", s)
+        self.assertEqual(ClientFussyYDL.tried[0], None)
+        self.assertTrue(ClientFussyYDL.tried[1])
+
+    def test_everything_blocked_gives_an_actionable_message(self):
+        class Dead(FakeYDL):
+            def extract_info(self, url, download=True):
+                raise RuntimeError("ERROR: [youtube] x: Failed to extract any player response")
+        saved = media_dl.yt_dlp
+        media_dl.yt_dlp = types.SimpleNamespace(YoutubeDL=Dead, utils=saved.utils)
+        try:
+            s = wait(media_dl.start({"id": "ggggggggggg", "kind": "audio", "fmt": "mp3", "title": "t"})["job"])
+        finally:
+            media_dl.yt_dlp = saved
+        self.assertEqual(s["state"], "error")
+        self.assertIn("YT_COOKIES", s["error"])
 
     def test_no_ffmpeg_keeps_original(self):
         media_dl._cfg["ffmpeg"] = lambda: None

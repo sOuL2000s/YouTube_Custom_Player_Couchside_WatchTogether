@@ -68,6 +68,17 @@ Press **b** or the pencil button. Everyone in the room draws on the same 16:9 sh
 
 > **About picture-in-picture:** YouTube's embedded player lives in a cross-origin iframe, so browsers do not allow a true OS-level PiP window for it. The miniplayer is an in-page floating player that keeps playing while you browse the app.
 
+## Downloads (and search) on cloud hosts: "Failed to extract any player response", HTTP 403
+
+YouTube blocks most **datacenter IP addresses** (Render, Railway, Fly, AWS ...). On such hosts yt-dlp logs `Failed to extract any player response`, `HTTP Error 403` or "Sign in to confirm you're not a bot", and downloads fail. It is not a bug in the app. What the server now does by itself: it installs a JavaScript runtime (`deno`) plus yt-dlp's solver scripts (`yt-dlp[default]`), and tries several YouTube player clients one after the other before giving up. If YouTube still refuses, use one of these (most reliable first):
+
+1. **Run Couchside on your own computer** (`python backend/server.py`) - a home connection is almost never blocked, and downloads then save straight to your machine.
+2. **Cookies** - on the host set `YT_COOKIES` to the contents of a Netscape `cookies.txt` exported from a *throwaway* Google account that is signed in to YouTube (use a browser extension such as "Get cookies.txt LOCALLY", export while on youtube.com, then paste the whole file as the value). Do not use your main account: automated use can get an account flagged.
+3. **Residential proxy** - `YT_PROXY=http://user:pass@host:port`.
+4. **PO token** (advanced) - `YT_PO_TOKEN` (e.g. `web.gvs+XXXX`) and `YT_VISITOR_DATA`, see the yt-dlp wiki "PO Token Guide".
+
+After changing environment variables redeploy; the start-up log shows `js runtime for YouTube: deno` and `cookies: on` when they are active. Playback itself (the embedded player) keeps working either way; only search details, playlists and downloads depend on the server being allowed in.
+
 ## Download songs, videos and playlists to your device
 
 Every video, song, playlist, album and the queue has a **Download** button (the arrow icon on cards and rows, the player bar, the watch page, the queue drawer, album and playlist pages). Pick a format:
@@ -80,7 +91,7 @@ The server fetches the file with yt-dlp and converts it with ffmpeg (`pip instal
 
 Options: `DOWNLOAD_KEY` (access key, falls back to `TORRENT_KEY`), `DL_MAX_MINUTES` (longest item, default 240), `DL_MAX_ITEMS` (default 0 = unlimited), `DL_PARALLEL` (simultaneous jobs, default 3). Please only download what you have the right to keep.
 
-If YouTube answers "sign in to confirm you are not a bot" on a hosted server, add cookies (see `.env` / `YT_COOKIES` below).
+If YouTube blocks a hosted server, see the section above ("Downloads on cloud hosts").
 
 ## Remembering where you were (persistence)
 

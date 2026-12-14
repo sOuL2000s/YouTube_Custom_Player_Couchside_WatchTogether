@@ -1,4 +1,6 @@
-yt-dlp
+# yt-dlp[default] brings yt-dlp-ejs (YouTube's player solver scripts); `deno` is the JavaScript runtime they need.
+yt-dlp[default]
+deno
 # Torrent mode needs libtorrent. It publishes wheels for Python 3.9-3.13 only; on Python 3.14+ pip finds nothing,
 # so the line is skipped there and the server still starts (YouTube / Music work; torrent mode shows a notice).
 # For torrents use Python 3.13 (or 3.12): see the README.
