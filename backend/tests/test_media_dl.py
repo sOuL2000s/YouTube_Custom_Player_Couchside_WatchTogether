@@ -75,7 +75,22 @@ class T(unittest.TestCase):
     def test_validation_and_unknown_job(self):
         with self.assertRaises(Err): media_dl.start({"id": "not an id"})
         with self.assertRaises(Err): media_dl.job_status({"job": "nope"})
-        with self.assertRaises(Err): media_dl.start({"items": [{"id": "aaaaaaaaaaa"}] * 1 + [{"id": f"{i:011d}"} for i in range(150)]})
+        old = media_dl.MAX_ITEMS
+        media_dl.MAX_ITEMS = 5
+        try:
+            with self.assertRaises(Err): media_dl.start({"items": [{"id": f"{i:011d}"} for i in range(6)]})
+        finally:
+            media_dl.MAX_ITEMS = old
+
+    def test_no_limit_by_default_and_one_item_on_disk_at_a_time(self):
+        self.assertEqual(media_dl.MAX_ITEMS, 0)
+        r = media_dl.start({"items": [{"id": f"L{i:010d}", "title": f"T{i}"} for i in range(250)], "fmt": "mp3", "title": "Big list"})
+        s = wait(r["job"])
+        self.assertEqual((s["state"], s["total"]), ("done", 250), s)
+        h = Handler(); media_dl.serve(h, {"job": r["job"]})
+        self.assertEqual(len(zipfile.ZipFile(io.BytesIO(h.wfile.getvalue())).namelist()), 250)
+        left = [d for d in os.listdir(media_dl._jobs[r["job"]]["dir"])]
+        self.assertEqual(left, ["bundle.zip"])
 
     def test_no_ffmpeg_keeps_original(self):
         media_dl._cfg["ffmpeg"] = lambda: None

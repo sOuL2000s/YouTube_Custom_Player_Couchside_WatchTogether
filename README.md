@@ -74,11 +74,11 @@ Every video, song, playlist, album and the queue has a **Download** button (the 
 
 - **Audio:** MP3 (192 kbps, tagged) or M4A (original quality, fastest).
 - **Video:** MP4 at up to 1080p / 720p / 480p / 360p.
-- **Playlists, albums and the queue** arrive as one `.zip` (up to 100 items; anything that fails is skipped and listed in `_not_downloaded.txt`).
+- **Playlists, albums and the queue** arrive as one `.zip` (any length; anything that fails is skipped and listed in `_not_downloaded.txt`).
 
 The server fetches the file with yt-dlp and converts it with ffmpeg (`pip install imageio-ffmpeg`, already in requirements; without ffmpeg you get the originals: m4a audio and progressive mp4), then your browser saves it normally. A **Downloads tray** (bottom left) shows progress, speed, time left, readable errors (private video, bot check, too long...), *Try again*, *Cancel* and *Save again*. Finished files stay on the server for 45 minutes. Torrents use *Save to device* on the torrent's file list.
 
-Options: `DOWNLOAD_KEY` (access key, falls back to `TORRENT_KEY`), `DL_MAX_MINUTES` (longest item, default 240), `DL_MAX_ITEMS` (default 100), `DL_PARALLEL` (simultaneous jobs, default 3). Please only download what you have the right to keep.
+Options: `DOWNLOAD_KEY` (access key, falls back to `TORRENT_KEY`), `DL_MAX_MINUTES` (longest item, default 240), `DL_MAX_ITEMS` (default 0 = unlimited), `DL_PARALLEL` (simultaneous jobs, default 3). Please only download what you have the right to keep.
 
 If YouTube answers "sign in to confirm you are not a bot" on a hosted server, add cookies (see `.env` / `YT_COOKIES` below).
 

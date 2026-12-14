@@ -15,7 +15,7 @@ const keyOf = () => store.get('ytp.torrentKey', '');
 let jobs = store.get(KEY, []).filter((j) => j && j.id).slice(0, 12);     // newest first
 let tray = null, timer = null, open = false;
 
-const persist = () => store.set(KEY, jobs.slice(0, 12).map(({ id, title, fmt, state, error, filename, size, total, at, spec }) => ({ id, title, fmt, state, error, filename, size, total, at, spec })));
+const persist = () => store.set(KEY, jobs.slice(0, 12).map(({ id, title, fmt, state, error, filename, size, total, at, spec }) => ({ id, title, fmt, state, error, filename, size, total, at, spec: spec && spec.items && spec.items.length <= 200 ? spec : undefined })));
 
 /** Can this thing be fetched by the server? (YouTube / YouTube Music videos and songs; torrents use "Save to device".) */
 export const downloadable = (item) => !!item && item.kind !== 'spotify' && item.kind !== 'torrent' && item.kind !== 'channel' && item.kind !== 'artist' && YT_ID.test(String(item.id || '')) && item.live_status !== 'is_live';
@@ -46,7 +46,7 @@ function saveToDevice(job) {
  * spec: {items:[{id,title}], fmt:'mp3'|'m4a'|'mp4', quality?:'360'|'720'|'1080', title}. One item -> one file; several -> one .zip.
  */
 export async function startDownload(spec) {
-  const items = (spec.items || []).filter((i) => YT_ID.test(String(i.id || ''))).map((i) => ({ id: i.id, title: i.title || '' }));
+  const items = (spec.items || []).filter((i) => YT_ID.test(String(i.id || ''))).map((i) => ({ id: i.id, title: String(i.title || '').slice(0, 70) }));
   if (!items.length) { toast('Nothing here can be downloaded (only YouTube videos and songs).', { timeout: 3500 }); return null; }
   const many = items.length > 1;
   const label = spec.title || items[0].title || 'Download';
@@ -141,15 +141,20 @@ export async function openPlaylistDownload(item, anchor = lastAnchor) {
   try {
     let items = [];
     const isMusic = item.kind === 'album' || item.kind === 'mplaylist' || item.music;
-    for (let start = 0; start < 100 && items.length < 100; start += 100) {
-      const data = isMusic
-        ? await api(item.kind === 'album' ? '/api/music/album' : '/api/music/playlist', { id: item.id }, { timeout: 45000 })
-        : await api('/api/playlist', { list: item.id, start, limit: 100 }, { timeout: 45000 });
-      const got = (data.items || []).map((i) => ({ id: i.id || i.videoId, title: i.title, music: isMusic, kind: 'video', live_status: i.live_status })).filter(downloadable);
-      items = items.concat(got);
-      if (got.length < 100 || isMusic) break;
+    if (isMusic) {
+      const data = await api(item.kind === 'album' ? '/api/music/album' : '/api/music/playlist', { id: item.id, limit: 500 }, { timeout: 60000 });
+      items = (data.items || []).map((i) => ({ id: i.id || i.videoId, title: i.title, music: true, kind: 'video' })).filter(downloadable);
+    } else {
+      let start = 1;
+      for (let page = 0; page < 60; page++) {                              // every page of the playlist, however long it is
+        const data = await api('/api/playlist', { list: item.id, start, limit: 100 }, { timeout: 60000 });
+        items = items.concat((data.items || []).map((i) => ({ id: i.id, title: i.title, kind: 'video', live_status: i.live_status })).filter(downloadable));
+        if (page === 1) toast(`Loading the list… ${items.length} so far`, { timeout: 1500 });
+        if (!data.has_more || !data.next_start) break;
+        start = data.next_start;
+      }
     }
-    openDownloadManyMenu({ title: item.title || 'Playlist', items: items.slice(0, 100), anchor, music: isMusic });
+    openDownloadManyMenu({ title: item.title || 'Playlist', items, anchor, music: isMusic });
   } catch (err) { toast(err.message || 'Could not load that list.', { timeout: 4000 }); }
 }
 

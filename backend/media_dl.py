@@ -11,7 +11,7 @@ The server fetches the media with yt-dlp (and converts with ffmpeg when it is av
 originals are served as they are (m4a audio, progressive mp4 up to 720p), so it always works.
 
 ``DOWNLOAD_KEY`` (optional) protects these endpoints (``?key=`` or ``X-Torrent-Key``); it falls back to ``TORRENT_KEY``.
-``DL_MAX_MINUTES`` (default 240) is the longest single item, ``DL_MAX_ITEMS`` (default 100) the largest playlist zip.
+``DL_MAX_MINUTES`` (default 240) is the longest single item, ``DL_MAX_ITEMS`` (default 0 = unlimited) caps the size of a playlist zip.
 """
 import hmac
 import mimetypes
@@ -32,7 +32,7 @@ except Exception:  # pragma: no cover
 
 KEY = (os.environ.get("DOWNLOAD_KEY") or os.environ.get("TORRENT_KEY") or "").strip()
 MAX_MIN = int(os.environ.get("DL_MAX_MINUTES", "240") or 240)
-MAX_ITEMS = int(os.environ.get("DL_MAX_ITEMS", "100") or 100)
+MAX_ITEMS = int(os.environ.get("DL_MAX_ITEMS", "0") or 0)           # 0 = no limit
 KEEP_SECONDS = 45 * 60
 ROOT = os.path.join(tempfile.gettempdir(), "couchside-dl")
 
@@ -192,32 +192,30 @@ def _run(job):
                 nm = safe_name(job["title"] or title) + "." + ext
                 job.update(path=path, filename=nm, ext=ext)
             else:
-                outs = []
                 total = len(items)
-                for i, it in enumerate(items):
-                    if job["cancel"]:
-                        raise _Cancelled()
-                    job["done"] = i
-                    try:
-                        p, ext, title = _fetch_one(job, it["id"], it.get("title"), job["kind"], job["fmt"], job["quality"], base=i / total, span=1 / total)
-                        outs.append((p, f"{i + 1:02d} - {safe_name(it.get('title') or title)}.{ext}"))
-                    except _Cancelled:
-                        raise
-                    except Exception as exc:  # one bad track must not sink the whole playlist
-                        job["skipped"].append({"id": it["id"], "title": it.get("title") or it["id"], "why": _human_error(exc)})
-                job["done"] = total
-                if not outs:
-                    raise RuntimeError("None of these items could be downloaded.")
-                job["state"] = "processing"
                 zpath = os.path.join(job["dir"], "bundle.zip")
+                added = 0
                 with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-                    for p, arc in outs:
-                        z.write(p, arc)
+                    for i, it in enumerate(items):
+                        if job["cancel"]:
+                            raise _Cancelled()
+                        job["done"] = i
+                        try:
+                            p, ext, title = _fetch_one(job, it["id"], it.get("title"), job["kind"], job["fmt"], job["quality"], base=i / total, span=1 / total)
+                            z.write(p, f"{i + 1:02d} - {safe_name(it.get('title') or title)}.{ext}")
+                            added += 1
+                            shutil.rmtree(os.path.dirname(p), ignore_errors=True)      # one item on disk at a time, however long the list
+                        except _Cancelled:
+                            raise
+                        except Exception as exc:  # one bad track must not sink the whole playlist
+                            job["skipped"].append({"id": it["id"], "title": it.get("title") or it["id"], "why": _human_error(exc)})
+                            shutil.rmtree(os.path.join(job["dir"], it["id"]), ignore_errors=True)
+                    job["done"] = total
+                    if not added:
+                        raise RuntimeError("None of these items could be downloaded.")
+                    job["state"] = "processing"
                     if job["skipped"]:
                         z.writestr("_not_downloaded.txt", "\n".join(f"{s['title']} - {s['why']}" for s in job["skipped"]))
-                for p, _a in outs:
-                    try: os.remove(p)
-                    except OSError: pass
                 job.update(path=zpath, filename=safe_name(job["title"] or "Couchside download") + ".zip", ext="zip")
             job["size"] = os.path.getsize(job["path"])
             job.update(state="done", pct=1.0, speed=0, eta=0, finished=time.time())
@@ -243,7 +241,7 @@ def start(body):
             seen.add(it["id"]); clean.append(it)
     if not clean:
         raise _err(400, "bad_id", "That item cannot be downloaded (it is not a YouTube video).")
-    if len(clean) > MAX_ITEMS:
+    if MAX_ITEMS and len(clean) > MAX_ITEMS:
         raise _err(400, "too_many", f"A download can hold at most {MAX_ITEMS} items.", hint="Download the playlist in parts.")
     fmt = (body.get("fmt") or "").lower()
     kind = body.get("kind") if body.get("kind") in ("audio", "video") else FORMATS.get(fmt, "audio")

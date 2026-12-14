@@ -1973,7 +1973,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             length = 0
         if length <= 0:
             return {}
-        if length > rooms_mod.MAX_BODY:
+        if length > (4 * 1024 * 1024 if self.path.startswith('/api/dl/') else rooms_mod.MAX_BODY):
             raise ApiError(413, "too_large", "Request body is too large.")
         raw = self.rfile.read(length)
         try:
