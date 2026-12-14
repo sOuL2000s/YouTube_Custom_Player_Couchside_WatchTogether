@@ -208,7 +208,7 @@ export async function startScreen() {
   if (!R.code) return false;
   if (!supports.screen()) { toast('Screen sharing is not available in this browser. Try Chrome, Edge or Firefox on a computer.', { timeout: 6000 }); return false; }
   try {
-    const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: true });
+    const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 }, cursor: 'always' }, audio: true });
     const v = s.getVideoTracks()[0];
     const a = s.getAudioTracks()[0] || null;
     if (!v) { s.getTracks().forEach((t) => t.stop()); return false; }
@@ -565,7 +565,7 @@ function tune() {
 function applyQuality(p) {
   const n = Math.max(1, peers.size);
   const camBps = Math.round(Math.max(60e3, (900e3 / Math.sqrt(n)) * p.quality));
-  const screenBps = Math.round(Math.max(120e3, (2500e3 / n) * p.quality));
+  const screenBps = Math.round(Math.max(200e3, (3200e3 / Math.pow(n, 0.75)) * p.quality));   // text must stay readable: a screen gets the biggest share
   const scale = p.quality < 0.25 ? 4 : p.quality < 0.5 ? 2 : p.quality < 0.8 ? 1.5 : 1;
   for (const [kind, bps] of [['cam', camBps], ['screenV', screenBps]]) {
     const s = p.senders[kind];
@@ -578,6 +578,7 @@ function applyQuality(p) {
       enc.scaleResolutionDownBy = scale;
       enc.maxFramerate = p.quality < 0.3 ? 10 : p.quality < 0.6 ? 15 : (kind === 'cam' ? 24 : 30);
       enc.active = !p.videoOff;
+      if (kind === 'screenV') params.degradationPreference = s.track.contentHint === 'detail' ? 'maintain-resolution' : 'balanced';    // slides and code: drop frames, never sharpness
       s.setParameters(params).catch(() => {});
     } catch { /* not negotiated yet; tuned again on the next change */ }
   }

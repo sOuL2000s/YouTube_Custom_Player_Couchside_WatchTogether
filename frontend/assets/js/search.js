@@ -11,6 +11,9 @@ import { store } from './util.js';
 
 let input, box, list, items = [], active = -1, ctl = null;
 
+/** On a phone the search bar is an overlay: put it away again so it never covers the page it just found. */
+export function closeMobileSearch() { document.body.classList.remove('search-open'); }
+
 export function initSearch() {
   input = $('#searchInput');
   box = $('#suggestBox');
@@ -18,6 +21,8 @@ export function initSearch() {
   form.addEventListener('submit', (e) => { e.preventDefault(); submit(input.value); });
   $('#searchClear').addEventListener('click', () => { input.value = ''; input.focus(); refresh(); updateClear(); });
 
+  $('#searchBack')?.addEventListener('click', () => { close(); input.blur(); closeMobileSearch(); });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input && document.activeElement?.id !== 'searchClear') closeMobileSearch(); }, 180));
   input.addEventListener('input', () => { updateClear(); refresh(); });
   input.addEventListener('focus', refresh);
   input.addEventListener('keydown', (e) => {
@@ -51,6 +56,7 @@ export function submit(raw) {
   const text = (raw || '').trim();
   close();
   if (!text) { input.focus(); return; }
+  closeMobileSearch();
   if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
   if (S.ui.mode === 'music') { input.blur(); goMusic(text); return; }
   const parsed = parseInput(text);

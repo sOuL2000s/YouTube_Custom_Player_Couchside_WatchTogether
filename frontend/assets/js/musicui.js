@@ -11,6 +11,7 @@ import { playItem, enqueue, startPlaylist } from './player.js';
 import { openRoomDialog, roomActive } from './roomui.js';
 import { chip, emptyState, skeletonGrid, skeletonRows, errorBox, videoCard, videoRow } from './ui.js';
 import * as mu from './music.js';
+import { openDownloadManyMenu } from './dl.js';
 import { renderMusicFeed } from './musicfeed.js';
 
 const view = () => $('#view');
@@ -345,6 +346,7 @@ function renderCollection(type, id) {
           items.length > 1 && h('button', { class: 'btn', onClick: () => playList(head, items, 0, { shuffle: true, say: false }) }, icon('shuffle', 18), 'Shuffle'),
           items.length > 0 && h('button', { class: 'btn', onClick: () => { enqueue(items); toast(`Added ${items.length} songs to the queue`); } }, icon('queueAdd', 18), 'Add to queue'),
           saveBtn,
+          items.length > 0 && h('button', { class: 'btn', onClick: (e) => openDownloadManyMenu({ title: head.title, items, anchor: e.currentTarget, music: true }) }, icon('download', 18), 'Download'),
           h('button', { class: 'btn', onClick: () => openRoomDialog() }, icon('users', 18), roomActive() ? 'Invite' : 'Watch together'),
           h('button', { class: 'btn', onClick: () => copyText(type === 'album' && data.playlist ? `https://music.youtube.com/playlist?list=${data.playlist}` : `https://music.youtube.com/playlist?list=${data.id || id}`).then(() => toast('Link copied')) }, icon('copy', 18), 'Copy link'))));
     listBox.replaceChildren(items.length ? songRows(items, head) : emptyState('music', 'No playable songs here', 'This one is empty or not available in your region.'));

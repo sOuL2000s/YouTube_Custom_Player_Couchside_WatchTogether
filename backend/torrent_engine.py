@@ -16,6 +16,7 @@ TORRENT_DOWN_KBPS / TORRENT_UP_KBPS (0 = unlimited), TORRENT_ENGINE=off.
 """
 import base64
 import ipaddress
+import json
 import mimetypes
 import os
 import re
@@ -113,6 +114,8 @@ class Entry:
         self.wanted = set()               # file indexes the user asked for
         self.configured = False           # file priorities set once metadata is there
         self.streaming = 0                # open HTTP streams
+        self.too_big = False
+        self.meta_saved = False           # the .torrent (file list) has been stored for restarts
 
 
 class TorrentEngine:
@@ -125,6 +128,7 @@ class TorrentEngine:
         self.entries = {}
         self.lock = threading.RLock()
         self._janitor = None
+        self._restoring = False
 
     # ------------------------------------------------------------ session --
     def _session(self):
@@ -150,12 +154,91 @@ class TorrentEngine:
                     self.ses = lt.session(settings)
                 self._janitor = threading.Thread(target=self._janitor_loop, daemon=True)
                 self._janitor.start()
+                self._restore()
             return self.ses
 
     def shutdown(self):
         with self.lock:
             self.entries.clear()
             self.ses = None
+
+    # ------------------------------------------------------- persistence --
+    # Torrents survive a server restart (like a desktop client): what was asked for is kept in a small JSON file and
+    # the .torrent (file list) of every opened torrent in .meta/, so a restarted server picks the downloads up again
+    # from the partial files already on disk.
+    @property
+    def _state_path(self):
+        return os.path.join(self.save_dir, ".couchside-state.json")
+
+    @property
+    def _meta_dir(self):
+        return os.path.join(self.save_dir, ".meta")
+
+    def _save_state(self):
+        if self._restoring:
+            return
+        try:
+            with self.lock:
+                data = {ih: {"magnet": e.magnet, "keep": e.keep, "wanted": sorted(e.wanted), "added": e.added, "touched": e.touched}
+                        for ih, e in self.entries.items()}
+            os.makedirs(self.save_dir, exist_ok=True)
+            tmp = self._state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, self._state_path)
+        except Exception:
+            pass
+
+    def _store_meta(self, e):
+        """Remember the file list so a restart does not have to look for peers again."""
+        if e.meta_saved:
+            return
+        try:
+            ti = e.handle.torrent_file()
+            if ti is None:
+                return
+            os.makedirs(self._meta_dir, exist_ok=True)
+            blob = lt.bencode(lt.create_torrent(ti).generate())
+            with open(os.path.join(self._meta_dir, f"{e.ih}.torrent"), "wb") as fh:
+                fh.write(blob)
+            e.meta_saved = True
+        except Exception:
+            e.meta_saved = True                      # not worth retrying every few seconds
+
+    def _restore(self):
+        try:
+            with open(self._state_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            return
+        now = time.time()
+        self._restoring = True
+        try:
+            for ih, st in (data or {}).items():
+                try:
+                    if not HEX40.match(str(ih)):
+                        continue
+                    if not st.get("keep") and now - float(st.get("touched") or 0) > self.idle_seconds:
+                        continue                     # an old "just watching" torrent: let it go
+                    meta = os.path.join(self._meta_dir, f"{ih}.torrent")
+                    if os.path.exists(meta):
+                        with open(meta, "rb") as fh:
+                            self.add(data=fh.read(), keep=bool(st.get("keep")))
+                    elif st.get("magnet"):
+                        self.add(magnet=st["magnet"], keep=bool(st.get("keep")))
+                    else:
+                        continue
+                    e = self.entries.get(ih)
+                    if e:
+                        e.wanted = set(int(i) for i in st.get("wanted") or [])
+                        e.added = float(st.get("added") or e.added)
+                        e.touched = float(st.get("touched") or e.touched)
+                        e.magnet = e.magnet or st.get("magnet")
+                except Exception:
+                    continue
+        finally:
+            self._restoring = False
+        self._save_state()
 
     # --------------------------------------------------------------- adding --
     def add(self, magnet=None, url=None, data=None, keep=False):
@@ -186,7 +269,9 @@ class TorrentEngine:
             hit = self.entries.get(ih)
             if hit:
                 hit.touched = time.time()
-                hit.keep = hit.keep or keep
+                if keep and not hit.keep:
+                    hit.keep = True
+                    self._save_state()
                 return ih
             if len([e for e in self.entries.values()]) >= self.max_active:
                 self._evict_one()
@@ -199,6 +284,7 @@ class TorrentEngine:
             entry = Entry(ih, handle, magnet)
             entry.keep = keep
             self.entries[ih] = entry
+        self._save_state()
         return ih
 
     def _params_from_bytes(self, blob):
@@ -236,6 +322,11 @@ class TorrentEngine:
             self.ses.remove_torrent(e.handle, lt.options_t.delete_files if delete else 0)
         except Exception:
             pass
+        try:
+            os.remove(os.path.join(self._meta_dir, f"{e.ih}.torrent"))
+        except OSError:
+            pass
+        self._save_state()
         return True
 
     # ------------------------------------------------------------ inspecting --
@@ -253,7 +344,10 @@ class TorrentEngine:
             h.pause()
             e.too_big = True
         h.prioritize_files([4 if i in e.wanted else 0 for i in range(n)])
+        if e.wanted and not e.too_big:
+            h.resume()
         e.configured = True
+        self._store_meta(e)
 
     def info(self, ih):
         e = self.get(ih)
@@ -265,7 +359,7 @@ class TorrentEngine:
             "state": self._state(st, e), "progress": round(st.progress, 4), "down": st.download_rate, "up": st.upload_rate,
             "peers": st.num_peers, "seeds": st.num_seeds, "total_size": 0, "done": st.total_done,
             "has_metadata": st.has_metadata, "keep": e.keep, "files": [], "error": st.errc.message() if st.errc and st.errc.value() else None,
-            "magnet": e.magnet,
+            "magnet": e.magnet, "paused": bool(st.paused), "added": int(e.added), "wanted": sorted(e.wanted),
         }
         ti = h.torrent_file() if st.has_metadata else None
         if ti is not None:
@@ -328,7 +422,23 @@ class TorrentEngine:
         n = ti.files().num_files()
         if not (0 <= index < n):
             raise EngineError(404, "no_file", "No such file in this torrent.")
-        e.wanted.add(index)
+        if index not in e.wanted:
+            e.wanted.add(index)
+            self._save_state()
+        self._prioritize(e, ti)
+        return e
+
+    def want_files(self, ih, indexes, keep=None):
+        """Download several files at once (all priorities are set in one go, so they proceed in parallel)."""
+        e = self.get(ih)
+        if keep is not None and keep and not e.keep:
+            e.keep = True
+        ti = e.handle.torrent_file()
+        if ti is None:
+            raise EngineError(409, "no_metadata", "The torrent's file list is still being fetched.")
+        n = ti.files().num_files()
+        e.wanted.update(i for i in indexes if 0 <= i < n)
+        self._save_state()
         self._prioritize(e, ti)
         return e
 
@@ -340,6 +450,7 @@ class TorrentEngine:
     def pause(self, ih, paused=True):
         e = self.get(ih)
         (e.handle.pause if paused else e.handle.resume)()
+        return e
 
     # -------------------------------------------------------------- reading --
     def file_info(self, ih, index):
@@ -430,14 +541,27 @@ class TorrentEngine:
         return total
 
     def _janitor_loop(self):
+        tick = 0
         while True:
-            time.sleep(60)
+            time.sleep(5)
+            tick += 1
             try:
+                with self.lock:
+                    entries = list(self.entries.values())
+                for e in entries:                       # restored torrents have no browser polling them: finish their set-up here
+                    if not e.configured or not e.meta_saved:
+                        try:
+                            self._setup(e)
+                        except Exception:
+                            pass
+                if tick % 12:
+                    continue
                 now = time.time()
                 with self.lock:
                     stale = [e.ih for e in self.entries.values() if not e.keep and not e.streaming and now - e.touched > self.idle_seconds]
                 for ih in stale:
                     self.remove(ih)
+                self._save_state()
             except Exception:
                 pass
 

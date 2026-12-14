@@ -1,6 +1,7 @@
 // Reusable UI building blocks: cards, rows, chips, menus, skeletons, error boxes.
+import { downloadButton, canShowButton, openDownloadMenu, openPlaylistDownload, rememberAnchor } from './dl.js';
 import { h, icon, clear, fmtDuration, fmtViews, timeAgo, initialOf, hueOf, thumbFor, copyText, watchUrl } from './util.js';
-import { S, emit, toggleSaved, isSaved, removeHistory } from './state.js';
+import { S, emit, toggleSaved, isSaved, removeHistory, watchedFraction } from './state.js';
 import { navigate } from './router.js';
 import { href, routes } from './parse.js';
 import { playItem, enqueue, openOnYouTube } from './player.js';
@@ -17,7 +18,15 @@ export function avatar(name, src, size = 36) {
   return box;
 }
 
-export function thumb(item, { badge = true } = {}) {
+/** A thumbnail, with the red "how much you watched" bar along its bottom edge when the video was started before. */
+export function thumb(item, opts = {}) {
+  const wrap = thumbBase(item, opts);
+  const f = item.music || item.live_status === 'is_live' ? 0 : watchedFraction(item.id);
+  if (f > 0.01) wrap.append(h('div', { class: 'resume-bar', title: f >= 1 ? 'Watched' : `${Math.round(f * 100)}% watched` }, h('i', { style: `width:${Math.round(f * 100)}%` })));
+  return wrap;
+}
+
+function thumbBase(item, { badge = true } = {}) {
   const wrap = h('div', { class: 'thumb' });
   if (item.kind === 'torrent') {                         // no artwork for a torrent: a tinted tile with the file type
     const ext = (item.title.match(/\.(\w{2,4})$/) || [])[1] || 'video';
@@ -118,6 +127,7 @@ export function closeMenu() {
 
 export function showMenu(anchor, entries) {
   closeMenu();
+  rememberAnchor(anchor);
   const menu = h('div', { class: 'menu', role: 'menu' }, entries.filter(Boolean).map((e) =>
     e === '-' ? h('hr') : e.header ? h('div', { class: 'menu-head' }, e.avatar || '', h('div', null, h('strong', null, e.label), e.sub && h('div', { class: 'muted small' }, e.sub))) : h('button', { class: 'menu-item', role: 'menuitem', onClick: () => { closeMenu(); e.onClick(); } }, icon(e.icon || 'info', 18), e.label)));
   document.body.append(menu);
@@ -147,12 +157,14 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     return [
       { icon: 'play', label: 'Play playlist', onClick: () => navigate(href(routes.playlist(item.id, { autoplay: true }))) },
       { icon: 'external', label: 'Open on YouTube', onClick: () => window.open(`https://www.youtube.com/playlist?list=${item.id}`, '_blank', 'noopener') },
+      { icon: 'download', label: 'Download playlist…', onClick: () => openPlaylistDownload(item) },
       { icon: 'link', label: 'Copy link', onClick: () => copyText(`https://www.youtube.com/playlist?list=${item.id}`).then(() => toast('Link copied')) },
     ];
   }
   if (item.kind === 'channel') return [];
   if (item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist') {
-    return [{ icon: 'playlist', label: 'Open', onClick: () => navigate(itemHref(item)) }];
+    return [{ icon: 'playlist', label: 'Open', onClick: () => navigate(itemHref(item)) },
+      item.kind !== 'artist' && { icon: 'download', label: 'Download all…', onClick: () => openPlaylistDownload(item) }];
   }
   if (item.music) {
     return [
@@ -161,6 +173,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
       item.artistId && { icon: 'user', label: 'Go to artist', onClick: () => navigate(href(routes.music('artist', item.artistId))) },
       { icon: isSaved(item.id) ? 'bookmarkFill' : 'bookmark', label: isSaved(item.id) ? 'Remove from Saved' : 'Save for later', onClick: () => { const on = toggleSaved(item); toast(on ? 'Saved' : 'Removed from Saved'); } },
       '-',
+      { icon: 'download', label: 'Download…', onClick: () => openDownloadMenu(item) },
       { icon: 'link', label: 'Copy link', onClick: () => copyText(`https://music.youtube.com/watch?v=${item.id}`).then(() => toast('Link copied')) },
       { icon: 'external', label: 'Open in YouTube Music', onClick: () => window.open(`https://music.youtube.com/watch?v=${item.id}`, '_blank', 'noopener') },
       inHistory && '-',
@@ -172,6 +185,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     return [
       { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
       { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+      { icon: 'download', label: 'Save to device…', onClick: () => openDownloadMenu(item) },
       { icon: 'link', label: 'Copy magnet link', onClick: () => copyText(item.torrent.magnet).then(() => toast('Magnet link copied')) },
     ];
   }
@@ -180,6 +194,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
     { icon: isSaved(item.id) ? 'bookmarkFill' : 'bookmark', label: isSaved(item.id) ? 'Remove from Saved' : 'Save for later', onClick: () => { const on = toggleSaved(item); toast(on ? 'Saved' : 'Removed from Saved'); } },
     '-',
+    { icon: 'download', label: 'Download…', onClick: () => openDownloadMenu(item) },
     { icon: 'link', label: 'Copy link', onClick: () => copyText(watchUrl(item.id)).then(() => toast('Link copied')) },
     { icon: 'external', label: 'Open on YouTube', onClick: () => openOnYouTube(item) },
     inHistory && '-',
@@ -191,9 +206,10 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
 function moreBtn(item, opts) {
   const entries = itemMenuEntries(item, opts);
   if (!entries.length) return null;
+  const dl = canShowButton(item) ? downloadButton(item, 'card-more') : null;
   const b = h('button', { class: 'icon-btn card-more', 'aria-label': 'More actions', title: 'More actions', 'aria-haspopup': 'menu' }, icon('more', 20));
   b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); showMenu(b, itemMenuEntries(item, opts)); });
-  return b;
+  return dl ? h('div', { class: 'item-acts' }, dl, b) : b;
 }
 
 // ------------------------------------------------------------------ cards --

@@ -1,6 +1,6 @@
 // The playback engine: wraps the YouTube IFrame player and owns "what plays next".
-import { $, h, icon, clear, clamp, watchUrl, thumbFor, uid } from './util.js';
-import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent } from './state.js';
+import { $, h, icon, clear, clamp, watchUrl, thumbFor, uid, fmtDuration } from './util.js';
+import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent, saveProgress, resumePoint } from './state.js';
 import { api, getMeta } from './api.js';
 import { createH5 } from './h5.js';
 import * as tapi from './tapi.js';
@@ -23,6 +23,9 @@ let stallTimer = null;
 let skipTimer = null;
 let relatedTimer = null;
 let lastPosSave = 0;
+let armedFor = null;
+let good = null;               // {id, t}: the last position this video was really playing at (restart watchdog)
+let lastLoadAt = 0, lastInputAt = 0, recovering = 0;           // id of the video whose position the player is really reporting (never save a position before that)
 let rateAppliedFor = null;
 const unplayable = new Set();          // ids that errored this session, skipped by auto-advance
 
@@ -86,6 +89,15 @@ export function initPlayer() {
     });
   });
   setInterval(tick, 250);
+  // the position is written whenever the page may go away (tab hidden, closed, phone locked, app switched)
+  window.addEventListener('pagehide', () => flushPosition());
+  for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, () => { lastInputAt = Date.now(); }, { capture: true, passive: true });
+  window.addEventListener('blur', () => { lastInputAt = Date.now(); });                  // a click inside YouTube's own controls moves focus into the iframe
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { lastInputAt = 0; setTimeout(() => { if (ready && S.ui.state === -1) maybeRecover('visible'); }, 1500); } });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) setTimeout(() => { if (ready && S.ui.state === -1) maybeRecover('pageshow'); }, 1500); });
+  window.addEventListener('beforeunload', () => flushPosition());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPosition(); });
+  window.addEventListener('freeze', () => flushPosition());
   bindMediaSession();
   on('settings', applyNativeFlags);
   keepShortcutsAlive();
@@ -141,11 +153,17 @@ function onStateChange(e) {
   const st = e.data;
   S.ui.state = st;
   emit('player:state', st);
+  if ((st === -1 || st === CUED) && maybeRecover('state')) return;
   if (st === PLAYING) {
     clearTimeout(stallTimer);
     clearOverlay();
+    armedFor = S.current?.id || null;
     onPlaying();
+  } else if (st === PAUSED) {
+    flushPosition();                                    // paused: remember exactly where
   } else if (st === ENDED) {
+    good = null;
+    finishProgress();
     onEnded();
   }
   applyNativeFlags();
@@ -262,6 +280,8 @@ export function openOnYouTube(item = S.current) {
 
 // ----------------------------------------------------------------- loading --
 function loadNow({ id, start = 0, end = null, autoplay = true }) {
+  lastLoadAt = Date.now();
+  if (!good || good.id !== id) good = null;
   if (isTorrent(S.current) && S.current.id === id) return loadTorrent(S.current, { start, autoplay });
   tLoad++;                                              // a torrent that is still connecting must not take over
   const run = () => {
@@ -319,11 +339,13 @@ async function ensureMeta(id) {
 export function playItem(raw, opts = {}) {
   const item = normItem(raw);
   if (!item) return;
-  const { start = null, end = null, keepCtx = false, fromBack = false, autoplay = true } = opts;
+  let { start = null } = opts;
+  const { end = null, keepCtx = false, fromBack = false, autoplay = true } = opts;
   const basis = S.current?.id || null;
 
   if (S.native) { leaveNative(); }
-  if (S.current && S.current.id === item.id && !opts.force) {
+  const restoredTorrent = !!S.current?.restored && isTorrent(S.current) && !tCtl && S.current.id === item.id;   // a torrent from the last visit: nothing is loaded in the player yet
+  if (S.current && S.current.id === item.id && !opts.force && !restoredTorrent) {
     // already loaded: never reload. Only an explicit, meaningful jump seeks; re-opening the page (miniplayer on/off) must not rewind.
     if (start != null && start > 0 && Math.abs((S.ui.time || 0) - start) > 2 && opts.explicitStart) seekTo(start);
     if (autoplay && ready && [-1, ENDED, CUED].includes(S.ui.state)) { try { yt.playVideo(); } catch { /* ignore */ } }
@@ -336,15 +358,27 @@ export function playItem(raw, opts = {}) {
   const inCtx = syncCtxIndex(item.id);
   if (S.ctx && !inCtx && !keepCtx) setCtx(null);
 
+  // continue where it was left off (a link with an explicit time, a room, or a "start over" request wins)
+  let resumed = 0;
+  if (start == null && !opts.fromRoom && !opts.noResume && !hooks.active() && canResume(item)) {
+    resumed = resumePoint(item.id, item.music ? 3 * 3600e3 : 0);          // a song only picks up where it was left within a few hours; a video always does
+    if (resumed > 0) start = resumed;
+  }
+  if (start == null && restoredTorrent) start = S.current.start || null;
+
   errorRetries = 0;
   rateAppliedFor = null;
+  armedFor = null;
   S.current = { ...item, start, end };
   S.ui.time = 0;
   S.ui.dur = item.duration || 0;
   addHistory(item);
-  persistCurrent();
+  persistCurrent(start || 0);
   loadNow({ id: item.id, start: start || 0, end, autoplay });
   emit('current', S.current);
+  if (resumed > 0 && !opts.auto) {
+    toast(`Continuing from ${fmtDuration(resumed)}`, { timeout: 6000, action: { label: 'Start over', onClick: () => { seekTo(0); saveProgress(item.id, 0, S.ui.dur); } } });
+  }
   updateMediaSession();
   if (isGeneric(item.title) && !isTorrent(item)) ensureMeta(item.id);
   scheduleRelated();
@@ -366,7 +400,15 @@ export function togglePlay() {
   else yt.playVideo();
 }
 
-export function seekTo(sec) { if (ready) { try { yt.seekTo(Math.max(0, sec), true); } catch { /* ignore */ } } }
+export function seekTo(sec) {
+  if (!ready) return;
+  lastInputAt = Date.now();
+  if (good && S.current?.id === good.id) good.t = Math.max(0, sec);
+  try { yt.seekTo(Math.max(0, sec), true); } catch { /* ignore */ }
+  clearTimeout(seekFlush);
+  seekFlush = setTimeout(flushPosition, 700);                 // after a jump (also while paused) remember the new spot
+}
+let seekFlush = null;
 export function seekBy(delta) {
   if (!ready) return;
   try { seekTo(clamp(yt.getCurrentTime() + delta, 0, (yt.getDuration() || 1e9))); } catch { /* ignore */ }
@@ -409,11 +451,95 @@ export function setRate(rate) {
 export function toggleFullscreen() {
   const el = els.shell;
   if (!el) return;
-  if (document.fullscreenElement) document.exitFullscreen();
-  else el.requestFullscreen?.().catch(() => {});
+  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fsEl) { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); return; }
+  if (el.requestFullscreen) { el.requestFullscreen().catch(() => {}); return; }
+  if (el.webkitRequestFullscreen) { el.webkitRequestFullscreen(); return; }
+  const v = els.video;                                                    // iPhone Safari only goes fullscreen with the <video> itself
+  if (isH5() && v?.webkitEnterFullscreen) { try { v.webkitEnterFullscreen(); } catch { /* ignore */ } }
 }
 
+/** Real picture-in-picture (an OS window) for torrent video: unlike YouTube's iframe, a <video> element is allowed to do it. */
+export async function toggleNativePip() {
+  const v = els.video;
+  if (!isH5() || !v) return false;
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else if (document.pictureInPictureEnabled && v.requestPictureInPicture) await v.requestPictureInPicture();
+    else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode(v.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+    else return false;
+    return true;
+  } catch { return false; }
+}
+export const nativePipSupported = () => !!(document.pictureInPictureEnabled || els.video?.webkitSetPresentationMode);
+
 // -------------------------------------------------------- ticking / progress --
+/** Live streams start over; everything else (videos, songs, torrents, shorts) is remembered and continues where it stopped. */
+function canResume(item) {
+  if (!item || item.kind === 'spotify') return false;
+  if (item.live_status === 'is_live' || item.live_status === 'is_upcoming') return false;
+  return true;
+}
+
+/** Save where the playing video is (history, "continue watching" and the reload-safe copy). Cheap and safe to call often. */
+export function flushPosition() {
+  const c = S.current;
+  if (!c?.id || !ready || S.native || armedFor !== c.id || !canResume(c)) return;
+  let cur = 0, dur = 0;
+  try {
+    if (yt === ytPlayer) {                                               // never write the previous video's time under the new id
+      const vd = yt.getVideoData && yt.getVideoData();
+      if (vd?.video_id && vd.video_id !== c.id) return;
+      if (vd?.isLive) return;
+    }
+    cur = yt.getCurrentTime() || 0;
+    dur = yt.getDuration() || 0;
+  } catch { return; }
+  if (!(cur >= 0)) return;
+  lastPosSave = Date.now();
+  saveProgress(c.id, cur, dur);
+  persistCurrent(cur);
+}
+
+/**
+ * Restart watchdog. YouTube's embed can silently start the video over (the iframe was reloaded after the page was
+ * hidden or restored, a state change re-created it ...). We always know where it really was; if it jumps back to the
+ * beginning without the person asking for it, put it back. A person's own seek (keyboard, our bar, YouTube's bar,
+ * dragging) is recognised by recent input and never undone.
+ */
+function watchPosition(cur) {
+  const c = S.current;
+  if (!c?.id || S.native || isTorrent(c) || S.ui.live) return;
+  const now = Date.now();
+  if (good && good.id === c.id && cur < 3 && good.t > 20 && now - lastInputAt > 5000 && now - lastLoadAt > 6000) {
+    if (maybeRecover('jump')) return;
+  }
+  if (cur > 1) { if (!good || good.id !== c.id) good = { id: c.id, t: cur }; else if (cur > good.t - 0.5 || now - lastInputAt < 5000) good.t = cur; }
+}
+
+function maybeRecover(why) {
+  const c = S.current;
+  if (!c?.id || !good || good.id !== c.id || good.t < 8 || S.native || isTorrent(c)) return false;
+  const now = Date.now();
+  if (now - lastLoadAt < 6000 || now - lastInputAt < 5000 || recovering > 3) return false;
+  let dur = 0; try { dur = yt.getDuration() || S.ui.dur || 0; } catch { /* ignore */ }
+  if (dur && dur - good.t < 10) return false;                          // it had really finished
+  recovering++;
+  setTimeout(() => { recovering = 0; }, 60000);
+  const at = good.t;
+  toast(`Picked up again at ${fmtDuration(at)}`, { timeout: 2500 });
+  loadNow({ id: c.id, start: at, end: c.end || null, autoplay: S.ui.state !== PAUSED });
+  return true;
+}
+
+function finishProgress() {
+  const c = S.current;
+  if (!c?.id || armedFor !== c.id) return;
+  let dur = 0;
+  try { dur = yt.getDuration() || S.ui.dur || 0; } catch { dur = S.ui.dur || 0; }
+  if (dur > 0) saveProgress(c.id, dur, dur);
+}
+
 function tick() {
   if (!ready || !yt.getPlayerState) return;
   let st, cur, dur, vol, muted, live = false;
@@ -429,10 +555,8 @@ function tick() {
   S.ui.time = cur;
   S.ui.dur = dur;
   S.ui.live = live || S.current?.live_status === 'is_live';
-  if (S.current && S.current.id && S.ui.state === PLAYING && Date.now() - lastPosSave > 5000) {
-    lastPosSave = Date.now();
-    persistCurrent(cur);
-  }
+  if (S.ui.state === PLAYING) watchPosition(cur);
+  if (S.ui.state === PLAYING && Date.now() - lastPosSave > 2500) flushPosition();
   // the native YouTube controls can change volume / mute: stay in sync
   if (typeof vol === 'number' && (vol !== S.settings.volume || muted !== S.settings.muted)) {
     S.settings.volume = vol;
@@ -878,6 +1002,7 @@ function onH5Error(e) {
 export function closePlayer() {
   const inRoom = hooks.active();
   if (!S.current?.id && !S.native) { saveSettings({ miniHidden: true }); syncShell(); return false; }
+  flushPosition();
   const snap = {
     current: S.current ? { ...S.current } : null, pos: S.ui.time || 0,
     queue: inRoom ? null : S.queue.slice(), queueCur: S.queueCur, ctx: S.ctx, native: S.native, back: S.back.slice(),

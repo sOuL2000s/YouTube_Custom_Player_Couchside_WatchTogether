@@ -81,7 +81,22 @@ export function saveSettings(patch = {}) {
 const queueSnapshot = () => S.queue.map((q) => ({ ...slim(q), qid: q.qid, played: !!q.played }));
 // the queue is written at once (not debounced): nothing the person queued may be lost to a closing tab or a crash
 const persistQueue = () => { if (!queueHook) store.set('ytp.queue', queueSnapshot()); };
-window.addEventListener('pagehide', () => { if (!queueHook) store.set('ytp.queue', queueSnapshot()); });
+window.addEventListener('pagehide', () => { if (!queueHook) store.set('ytp.queue', queueSnapshot()); flushNow(); });
+window.addEventListener('beforeunload', () => flushNow());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(); });
+/** Write everything that is debounced, right now (the tab may be about to go away). */
+export function flushNow() {
+  try {
+    for (const k of Object.keys(saveTimers)) { clearTimeout(saveTimers[k]); delete saveTimers[k]; }
+    store.set('ytp.history', S.history.map((h) => ({ ...slim(h), at: h.at })));
+    store.set('ytp.saved', S.saved.map(slim));
+    store.set('ytp.recent', S.recent);
+    store.set('ytp.settings', S.settings);
+    if (S.ctx && !S.ctx.native) store.set('ytp.ctx', { ...S.ctx, items: S.ctx.items.slice(0, 400).map(slim) });
+    progDirty = true; flushProgress();
+  } catch { /* storage is full or blocked: nothing more to do */ }
+  emit('flush');
+}
 const persistHistory = () => persistSoon('ytp.history', () => S.history.map((h) => ({ ...slim(h), at: h.at })));
 const persistSaved = () => persistSoon('ytp.saved', () => S.saved.map(slim));
 const persistRecent = () => persistSoon('ytp.recent', () => S.recent);
@@ -89,12 +104,101 @@ export function persistCtx() {
   persistSoon('ytp.ctx', () => (S.ctx && !S.ctx.native
     ? { ...S.ctx, items: S.ctx.items.slice(0, 400).map(slim) } : null));
 }
+/**
+ * What is playing, and where it is. A position of null NEVER means "from the start": it keeps the position that is
+ * already saved for this video (metadata updates, retitles and the like used to overwrite it with 0, which is why
+ * videos came back from the beginning after a reload).
+ */
 export function persistCurrent(pos = null) {
   if (!S.current) { store.del('ytp.current'); return; }
-  store.set('ytp.current', { item: slim(S.current), pos: pos ?? 0, start: S.current.start ?? null });
+  const id = S.current.id;
+  const keep = progress[id]?.done ? 0 : (progress[id]?.p ?? S.current.start ?? 0);
+  const p = Number.isFinite(pos) && pos >= 0 ? pos : keep;
+  store.set('ytp.current', { item: slim(S.current), pos: Math.floor(p), start: S.current.start ?? null, at: Date.now() });
+}
+
+// ------------------------------------------------- watch progress (resume) --
+// id -> { p: position (s), d: duration (s), t: when, done?: 1 }. Every video, song and torrent file remembers where
+// you stopped, so playing it again (from history, a link, a playlist, another day) continues there.
+const PROG_KEY = 'ytp.progress';
+const PROG_MAX = 800;
+let progress = {};
+let progDirty = false;
+const flushProgress = () => {
+  if (!progDirty) return;
+  progDirty = false;
+  const ids = Object.keys(progress);
+  if (ids.length > PROG_MAX) {                               // forget the oldest
+    ids.sort((a, b) => progress[a].t - progress[b].t).slice(0, ids.length - PROG_MAX).forEach((k) => delete progress[k]);
+  }
+  store.set(PROG_KEY, progress);
+};
+
+export function saveProgress(id, pos, dur = 0) {
+  if (!id || !Number.isFinite(pos) || pos < 0) return;
+  const old = progress[id];
+  const d = dur > 0 ? Math.round(dur) : (old?.d || 0);
+  const done = d > 0 && (d - pos < 12 || pos / d > 0.96);
+  const next = done ? { p: 0, d, t: Date.now(), done: 1 } : { p: Math.floor(pos), d, t: Date.now() };
+  if (old && old.p === next.p && old.done === next.done && old.d === next.d) return;
+  progress[id] = next;
+  progDirty = true;
+  flushProgress();
+}
+export const getProgress = (id) => progress[id] || null;
+/** Seconds to continue from, or 0 to start at the beginning (not started, nearly finished or watched to the end). */
+export function resumePoint(id, maxAgeMs = 0) {
+  const g = progress[id];
+  if (!g || g.done || g.p < 10) return 0;
+  if (maxAgeMs && Date.now() - (g.t || 0) > maxAgeMs) return 0;
+  if (g.d > 0 && g.d - g.p < 15) return 0;
+  return g.p;
+}
+/** 0..1 of the video already watched (1 when finished); 0 when unknown. */
+export function watchedFraction(id) {
+  const g = progress[id];
+  if (!g) return 0;
+  if (g.done) return 1;
+  return g.d > 0 ? Math.min(1, g.p / g.d) : 0;
+}
+export function clearProgress(id = null) {
+  if (id) delete progress[id]; else progress = {};
+  progDirty = true;
+  flushProgress();
+  emit('progress', id);
+}
+export const allProgress = () => progress;
+
+/** Ask the browser to keep our data (history, queue, positions) even when the device is short of space. */
+export function requestPersistentStorage() {
+  try { navigator.storage?.persist?.().catch(() => {}); } catch { /* optional */ }
+}
+
+// ---- backup / restore of everything this app keeps in the browser
+export function exportData() {
+  const out = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('ytp.') && k !== 'ytp.torrentKey') out[k] = JSON.parse(localStorage.getItem(k));
+    }
+  } catch { /* ignore */ }
+  return { app: 'couchside', version: 1, exported: new Date().toISOString(), data: out };
+}
+export function importData(blob) {
+  if (!blob || blob.app !== 'couchside' || typeof blob.data !== 'object') throw new Error('That is not a Couchside backup file.');
+  let n = 0;
+  for (const [k, v] of Object.entries(blob.data)) {
+    if (!k.startsWith('ytp.') || k === 'ytp.torrentKey') continue;
+    store.set(k, v);
+    n++;
+  }
+  return n;
 }
 
 export function loadPersisted() {
+  const prog = store.get(PROG_KEY, {});
+  progress = prog && typeof prog === 'object' && !Array.isArray(prog) ? prog : {};
   const q = store.get('ytp.queue') ?? store.get('yt_queue', []);          // yt_queue = pre-rewrite key
   S.queue = (Array.isArray(q) ? q : []).map((x) => (x && normItem(x) ? { ...normItem(x), qid: x.qid || uid(), played: !!x.played } : null)).filter(Boolean);
   const hist = store.get('ytp.history', []);
@@ -109,7 +213,10 @@ export function loadPersisted() {
   }
   const cur = store.get('ytp.current') ?? (store.get('yt_current_video') ? { item: store.get('yt_current_video'), pos: 0 } : null);
   if (cur?.item && normItem(cur.item)) {
-    S.current = { ...normItem(cur.item), start: cur.pos || 0, restored: true };
+    const ci = normItem(cur.item);
+    const saved = progress[ci.id];
+    const pos = saved && !saved.done && saved.t >= (cur.at || 0) ? saved.p : (cur.pos || saved?.p || 0);
+    S.current = { ...ci, start: pos || 0, restored: true };
   }
   const legacyRate = parseFloat(store.get('yt_rate', 1));
   if (!store.get('ytp.settings') && legacyRate && legacyRate !== 1) S.settings.rate = legacyRate;

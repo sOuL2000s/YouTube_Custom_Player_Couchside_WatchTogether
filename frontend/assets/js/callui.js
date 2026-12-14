@@ -17,6 +17,9 @@ let ui = null;
 let focusKey = null;
 let prevScreens = new Map();       // mid -> was sharing
 let minimized = false;
+const dismissed = new Set();       // screens the person closed on purpose: not reopened until that share ends
+let zoom = 1;                      // presentation zoom (1 = fit the window)
+let focusMini = false;             // the presentation is docked to a corner
 
 const me = () => R.members.find((m) => m.mid === R.mid);
 const phone = () => window.matchMedia('(max-width: 700px)').matches;
@@ -62,28 +65,43 @@ function build() {
     sound, h('div', { class: 'dock-row' }, mic, cam, screen, react, board, gear), reactPop, settingsPop);
 
   const count = h('span', null, 'In call');
-  const minBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide video tiles', title: 'Hide / show', onClick: () => { minimized = !minimized; stage.classList.toggle('min', minimized); minBtn.replaceChildren(icon(minimized ? 'chevronDown' : 'chevronUp', 18)); } }, icon('chevronUp', 18));
+  const minBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide video tiles', title: 'Hide / show', onClick: () => setStageMin(!minimized) }, icon('chevronUp', 18));
   const list = h('div', { class: 'tile-list' });
   const stage = h('div', { id: 'callStage', class: 'call-stage', hidden: true, 'aria-label': 'People on the call' },
     h('div', { class: 'stage-head' }, count, minBtn), list);
 
   const fVideo = h('video', { class: 'focus-video', autoplay: true, playsinline: true });
   fVideo.muted = true; fVideo.playsInline = true;
-  const fTitle = h('strong', null, '');
+  const fTitle = h('strong', { class: 'focus-name' }, '');
+  const fRes = h('span', { class: 'focus-res muted small' }, '');
+  const fTabs = h('div', { class: 'focus-tabs', hidden: true });
+  const fb = (cls, label, ic, onClick) => h('button', { class: `icon-btn focus-btn ${cls}`, type: 'button', title: label, 'aria-label': label, onClick }, typeof ic === 'string' ? icon(ic, 20) : ic);
+  const zoomOut = fb('', 'Zoom out', h('span', { class: 'zoom-sym' }, '−'), () => setZoom(zoom - 0.5));
+  const zoomIn = fb('', 'Zoom in (to read small text)', h('span', { class: 'zoom-sym' }, '+'), () => setZoom(zoom + 0.5));
+  const zoomLbl = h('button', { class: 'focus-zoom', type: 'button', title: 'Fit to window', onClick: () => setZoom(1) }, '100%');
+  const pipBtn = fb('only-wide', 'Picture in picture', icon('mini', 20), async () => { try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await fVideo.requestPictureInPicture(); } catch { toast('Picture-in-picture is not available here.', { timeout: 2500 }); } });
+  const fsBtn = fb('', 'Full screen', 'expand', () => { const el = ui.focus; if (document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {}); });
+  const dockBtn = fb('', 'Shrink to a corner while you do other things', 'chevronDown', () => setFocusMini(true));
+  const closeBtn = fb('', 'Close', icon('x', 22), () => closeFocus(true));
   const focus = h('div', { id: 'callFocus', class: 'call-focus', hidden: true, role: 'dialog', 'aria-label': 'Shared screen' },
-    h('div', { class: 'focus-top' }, fTitle, h('span', { class: 'spacer' }),
-      h('button', { class: 'icon-btn', type: 'button', title: 'Full screen', 'aria-label': 'Full screen', onClick: () => (document.fullscreenElement ? document.exitFullscreen() : fVideo.requestFullscreen?.().catch(() => {})) }, icon('expand', 20)),
-      h('button', { class: 'icon-btn', type: 'button', title: 'Close', 'aria-label': 'Close', onClick: () => closeFocus() }, icon('x', 22))),
-    fVideo);
+    h('div', { class: 'focus-top' }, h('span', { class: 'focus-live' }, icon('monitor', 16)), h('div', { class: 'focus-who' }, fTitle, fRes), fTabs, h('span', { class: 'spacer' }),
+      h('div', { class: 'focus-zoombox' }, zoomOut, zoomLbl, zoomIn), pipBtn, fsBtn, dockBtn, closeBtn),
+    h('div', { class: 'focus-stage' }, fVideo),
+    h('button', { class: 'focus-expand', type: 'button', 'aria-label': 'Expand the shared screen', title: 'Expand', onClick: () => setFocusMini(false) }, icon('expand', 18)),
+    h('button', { class: 'focus-x', type: 'button', 'aria-label': 'Close the shared screen', title: 'Close', onClick: () => closeFocus(true) }, icon('x', 16)));
+  fVideo.addEventListener('loadedmetadata', () => paintRes());
+  fVideo.addEventListener('resize', () => paintRes());
+  const banner = h('div', { id: 'shareBanner', class: 'share-banner', hidden: true, role: 'status' }, icon('monitor', 18), h('span', null, 'You are sharing your screen'),
+    h('button', { class: 'btn', type: 'button', onClick: () => toggleScreen() }, 'Stop sharing'));
 
   const layer = h('div', { id: 'reactLayer', class: 'react-layer', 'aria-hidden': 'true' });
-  document.body.append(dock, stage, focus, layer);
-  ui = { mic, cam, screen, react, board, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol, diag };
+  document.body.append(dock, stage, focus, banner, layer);
+  ui = { mic, cam, screen, react, board, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, fRes, fTabs, zoomLbl, minBtn, banner, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol, diag };
 
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.call-pop, #btnReact, #btnCallSettings')) closePops(); }, true);
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (!ui.focus.hidden) { e.stopPropagation(); closeFocus(); }
+    if (!ui.focus.hidden && !focusMini) { e.stopPropagation(); closeFocus(true); }
     else if (!ui.reactPop.hidden || !ui.settingsPop.hidden) { e.stopPropagation(); closePops(); }
   }, true);
   navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (!ui.settingsPop.hidden) fillDevices(); });
@@ -205,12 +223,15 @@ function reconcile() {
     t.flags.title = trouble || '';
     if (showVideo) {
       if (t.video.srcObject !== w.stream) { t.video.srcObject = w.stream; t.video.play?.().catch(() => {}); }
+      if (focusKey === w.key && ui.fVideo.srcObject !== w.stream) { ui.fVideo.srcObject = w.stream; ui.fVideo.play?.().catch(() => {}); }
     } else if (t.video.srcObject) t.video.srcObject = null;
-    if (focusKey === w.key && !showVideo) closeFocus();
+    if (focusKey === w.key && !showVideo && !want.some((x) => x.key !== w.key && x.kind === 'screen' && x.video)) closeFocus();
   }
   const current = [...ui.list.children];
   if (current.length !== order.length || current.some((n, i) => n !== order[i])) ui.list.append(...order);
   ui.stage.hidden = order.length === 0;
+  ui.banner.hidden = !C.screen;
+  autoOpenShare();
   ui.count.textContent = `In call · ${new Set(want.map((w) => w.m.mid)).size}`;
   paintDock();
   if (!ui.settingsPop.hidden) paintDiag();
@@ -256,22 +277,83 @@ function paintSpeaking() {
 }
 
 // ------------------------------------------------------------ enlarged view --
-function openFocus(key) {
+// The presentation view: whenever somebody shares their screen it opens big by itself (like a meeting app), sized to
+// fit the window between the top bar and the player bar, with zoom for small text, picture-in-picture, fullscreen,
+// a button to shrink it to a corner, and tabs when several people share at once.
+function setStageMin(v) {
+  minimized = v;
+  ui.stage.classList.toggle('min', v);
+  ui.minBtn.replaceChildren(icon(v ? 'chevronDown' : 'chevronUp', 18));
+}
+function setZoom(z) {
+  zoom = Math.min(3, Math.max(1, Math.round(z * 2) / 2));
+  ui.fVideo.style.width = zoom === 1 ? '' : `${zoom * 100}%`;
+  ui.fVideo.style.height = zoom === 1 ? '' : `${zoom * 100}%`;
+  ui.focus.classList.toggle('zoomed', zoom > 1);
+  ui.zoomLbl.textContent = `${Math.round(zoom * 100)}%`;
+}
+function paintRes() {
+  const v = ui?.fVideo;
+  ui.fRes.textContent = v?.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '';
+}
+function setFocusMini(v) {
+  focusMini = v;
+  ui.focus.classList.toggle('mini', v);
+  document.body.classList.toggle('presenting', !ui.focus.hidden && !v);
+  if (v && document.fullscreenElement) document.exitFullscreen?.();
+  if (v) setZoom(1);
+}
+function renderTabs() {
+  const shares = [...tiles.values()].filter((t) => t.key.endsWith(':s') && t.hasVideo);
+  ui.fTabs.hidden = shares.length < 2;
+  ui.fTabs.replaceChildren(...(shares.length < 2 ? [] : shares.map((t) => h('button', { class: `focus-tab${t.key === focusKey ? ' on' : ''}`, type: 'button', onClick: () => openFocus(t.key) }, t.name.textContent))));
+}
+function openFocus(key, { auto = false } = {}) {
   const t = tiles.get(key);
   if (!t?.hasVideo) return;
+  const wasOpen = !ui.focus.hidden;
   focusKey = key;
-  ui.fVideo.srcObject = t.video.srcObject;
+  if (ui.fVideo.srcObject !== t.video.srcObject) ui.fVideo.srcObject = t.video.srcObject;
   ui.fVideo.play?.().catch(() => {});
   ui.fTitle.textContent = t.name.textContent;
   ui.focus.hidden = false;
-  ui.focus.querySelector('button')?.focus();
+  if (!wasOpen) {
+    setZoom(1);
+    focusMini = false;
+    ui.focus.classList.remove('mini');
+    if (phone()) { ui.focus.dataset.prevMin = String(minimized); setStageMin(true); }          // the people strip would cover the screen on a phone
+  }
+  document.body.classList.toggle('presenting', !focusMini);
+  renderTabs();
+  paintRes();
+  if (!auto && !focusMini) ui.focus.querySelector('.focus-btn')?.focus({ preventScroll: true });
 }
-function closeFocus() {
+function closeFocus(byPerson = false) {
   if (!ui || ui.focus.hidden) { focusKey = null; return; }
+  if (byPerson && focusKey && focusKey.endsWith(':s')) dismissed.add(focusKey);
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  if (document.pictureInPictureElement === ui.fVideo) document.exitPictureInPicture?.().catch(() => {});
   ui.focus.hidden = true;
+  ui.focus.classList.remove('mini');
+  focusMini = false;
   ui.fVideo.srcObject = null;
   focusKey = null;
+  document.body.classList.remove('presenting');
+  if (ui.focus.dataset.prevMin) { setStageMin(ui.focus.dataset.prevMin === 'true'); delete ui.focus.dataset.prevMin; }
+}
+/** A screen just started (or I joined a room where one is running): show it big, unless the person closed it already. */
+function autoOpenShare() {
+  if (!ui || !roomActive()) return;
+  const open = !ui.focus.hidden;
+  const shares = [...tiles.values()].filter((t) => t.key.endsWith(':s') && t.hasVideo && !t.node.classList.contains('mine'));
+  for (const k of [...dismissed]) if (!tiles.has(k)) dismissed.delete(k);                  // that share ended: a new one may open again
+  if (open) {
+    if (focusKey && !tiles.get(focusKey)?.hasVideo) { const nx = shares[0]; if (nx) openFocus(nx.key, { auto: true }); else closeFocus(); }
+    else renderTabs();
+    return;
+  }
+  const next = shares.find((t) => !dismissed.has(t.key));
+  if (next && !boardOpen()) openFocus(next.key, { auto: true });
 }
 
 // ---------------------------------------------------------------- reactions --
@@ -292,7 +374,8 @@ function watchShares() {
     now.set(m.mid, !!m.media?.screen);
     if (m.mid !== R.mid && m.media?.screen && !prevScreens.get(m.mid)) {
       const key = `${m.mid}:s`;
-      toast(`${m.name} is sharing their screen`, { timeout: 7000, action: { label: 'Watch', onClick: () => { reconcile(); openFocus(key); } } });
+      dismissed.delete(key);
+      toast(`${m.name} is sharing their screen`, { timeout: 5000, action: { label: 'Watch', onClick: () => { reconcile(); openFocus(key); } } });
     }
   }
   prevScreens = now;
@@ -313,8 +396,8 @@ export function initCallUI() {
   initRtc();
   initBoard();
   build();
-  on('room:joined', () => { prevScreens = new Map(); reconcile(); });
-  on('room:left', () => { for (const t of tiles.values()) { t.video.srcObject = null; t.node.remove(); } tiles.clear(); closePops(); closeFocus(); paintDock(); });
+  on('room:joined', () => { prevScreens = new Map(); dismissed.clear(); reconcile(); });
+  on('room:left', () => { for (const t of tiles.values()) { t.video.srcObject = null; t.node.remove(); } tiles.clear(); dismissed.clear(); closePops(); closeFocus(); ui.banner.hidden = true; paintDock(); });
   on('room:members', () => { watchShares(); reconcile(); });
   on('room:status', paintDock);
   on('call:update', reconcile);

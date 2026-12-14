@@ -1,11 +1,14 @@
 // App entry: wires router, views, player shell, sidebar, theme and keyboard shortcuts.
 import { $, $$, h, icon, setIcon, clear, debounce } from './util.js';
-import { S, on, emit, loadPersisted, saveSettings } from './state.js';
+import { S, on, emit, loadPersisted, saveSettings, requestPersistentStorage } from './state.js';
 import { onRoute, startRouter, importLocationPath } from './router.js';
 import { ensureBackend } from './api.js';
 import { VIEWS } from './views.js';
 import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, getYT, isReady, playItem, togglePip, openWatchPage, closePlayer } from './player.js';
 import { initControls, toggleQueue } from './controls.js';
+import { initH5Controls } from './h5ctl.js';
+import { openBackupDialog } from './backup.js';
+import { initDownloads } from './dl.js';
 import { initSearch, focusSearch, setSearchText } from './search.js';
 import { initWakeup } from './wakeup.js';
 import { initMini } from './mini.js';
@@ -64,6 +67,7 @@ function renderRoute(r) {
   if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', music: 'Music – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   window.scrollTo(0, 0);
+  document.body.classList.remove('search-open', 'sidebar-open');
   requestAnimationFrame(syncShell);
 }
 
@@ -73,10 +77,13 @@ function init() {
   $$('[data-icon]').forEach((el) => el.prepend(icon(el.dataset.icon, +el.dataset.size || 20)));
   applyTheme();
   applySidebar();
+  requestPersistentStorage();
 
   initWakeup();
   initSearch();
   initPlayer();
+  initH5Controls();
+  initDownloads();
   initControls();
   initMini();
   initRoomUI();
@@ -92,6 +99,9 @@ function init() {
   $$('.nav-item').forEach((a) => a.addEventListener('click', () => document.body.classList.remove('sidebar-open')));
   $('#navQueue').addEventListener('click', (e) => { e.preventDefault(); toggleQueue(true); });
   $('#btnHelp').addEventListener('click', showHelp);
+  $('#navHelp').addEventListener('click', () => { document.body.classList.remove('sidebar-open'); showHelp(); });
+  $('#navTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
+  $('#navBackup').addEventListener('click', () => { document.body.classList.remove('sidebar-open'); openBackupDialog(); });
   $('#btnSearchM').addEventListener('click', () => { document.body.classList.toggle('search-open'); focusSearch(); });
 
   // mini player controls (dragging / click-to-expand lives in mini.js)

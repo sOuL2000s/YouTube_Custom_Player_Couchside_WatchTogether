@@ -14,6 +14,7 @@ import { paintPipButtons } from './mini.js';
 import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
 import { renderTorrents } from './torrentui.js';
 import { renderMusic } from './musicui.js';
+import { openDownloadMenu, openDownloadManyMenu, canShowButton } from './dl.js';
 import { renderForYouFeed, plays as tastePlays } from './taste.js';
 
 const view = () => $('#view');
@@ -291,6 +292,7 @@ export function renderWatch({ params }) {
       h('button', { class: 'btn', onClick: () => enqueue(v, { next: true }) }, icon('playNext', 18), 'Play next'),
       h('button', { class: 'btn', onClick: (e) => { const on2 = toggleSaved(v); e.currentTarget.replaceChildren(icon(on2 ? 'bookmarkFill' : 'bookmark', 18), on2 ? 'Saved' : 'Save'); } }, icon(saved ? 'bookmarkFill' : 'bookmark', 18), saved ? 'Saved' : 'Save'),
       h('button', { class: 'btn', onClick: () => copyText(watchUrl(v.id, S.ui.time > 5 ? S.ui.time : 0)).then(() => toast('Link copied')) }, icon('share', 18), 'Share'),
+      canShowButton(v) && h('button', { class: 'btn', onClick: (e) => openDownloadMenu(v, e.currentTarget) }, icon('download', 18), 'Download'),
       h('button', { class: 'btn', onClick: () => openRoomDialog() }, icon('users', 18), roomActive() ? 'Invite' : 'Watch together'),
       h('button', { class: 'btn', onClick: () => openOnYouTube(v) }, icon('external', 18), 'YouTube'));
     const chHref = v.channel_id || v.channel_handle ? href(routes.channel(v.channel_handle || v.channel_id)) : null;
@@ -452,6 +454,7 @@ export function renderPlaylist({ params }) {
           h('button', { class: 'btn btn-primary', onClick: () => play(0, false) }, icon('play', 18), 'Play all'),
           h('button', { class: 'btn', onClick: () => play(0, true) }, icon('shuffle', 18), 'Shuffle'),
           h('button', { class: 'btn', onClick: () => enqueue(S.ctx?.id === listId ? S.ctx.items : items) }, icon('queueAdd', 18), 'Add to queue'),
+          h('button', { class: 'btn', onClick: (e) => openDownloadManyMenu({ title: data.title || 'Playlist', items, anchor: e.currentTarget }) }, icon('download', 18), 'Download'),
           h('button', { class: 'btn', onClick: () => window.open(`https://www.youtube.com/playlist?list=${listId}`, '_blank', 'noopener') }, icon('external', 18), 'YouTube'))));
     items.forEach((it, i) => listEl.append(videoRow(it, { index: i + 1, actions: undefined })));
     listEl.addEventListener('click', (e) => {

@@ -8,9 +8,12 @@
     GET  /api/torrent/info?id=                       progress, peers, files
     GET  /api/torrent/list                           everything open on this server
     POST /api/torrent/want    {id, file, keep}       start downloading one file
+    POST /api/torrent/wantall {id, files[], keep}    start downloading several files (all of them when ``files`` is empty)
+    POST /api/torrent/pause   {id, paused}           pause / resume the transfer on the server
     POST /api/torrent/remove  {id}                   forget it and delete its data
     GET  /api/torrent/stream?id=&file=               the file with Range support (what <video> plays)
-    GET  /api/torrent/download?id=&file=             the same as an attachment ("save to my device")
+    GET  /api/torrent/download?id=&file=             the same as an attachment ("save to my device"); resumable (Range)
+    GET  /api/torrent/zip?id=&files=1,2,3            several files (or all) as ONE streamed .zip download
     GET  /api/torrent/subtitle?id=&file=             a subtitle file converted to WebVTT
     GET  /api/torrent/compat?id=&file=&t=            remuxed/transcoded fragmented MP4 for formats browsers cannot play
 
@@ -23,7 +26,9 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.parse
+import zipfile
 
 import torrent_engine as te
 import torrent_search as ts
@@ -112,6 +117,27 @@ def api_want(body):
 
 
 @_wrap
+def api_wantall(body):
+    ih = body.get("id") or ""
+    e = ENGINE.get(ih)
+    ti = e.handle.torrent_file()
+    if ti is None:
+        raise te.EngineError(409, "no_metadata", "The torrent's file list is still being fetched.")
+    files = body.get("files")
+    if not files:
+        infos = ENGINE.info(ih)["files"]
+        files = [f["index"] for f in infos if not f["subtitle"] or len(infos) < 50]
+    ENGINE.want_files(ih, [int(i) for i in files], keep=bool(body.get("keep")))
+    return {"ok": True, "count": len(files)}
+
+
+@_wrap
+def api_pause(body):
+    ENGINE.pause(body.get("id") or "", paused=body.get("paused", True) not in (False, 0, "0", "false"))
+    return {"ok": True}
+
+
+@_wrap
 def api_remove(body):
     return {"ok": ENGINE.remove(body.get("id") or "")}
 
@@ -120,8 +146,11 @@ JSON_GET = {
     "/api/torrent/status": api_status, "/api/torrent/search": api_search, "/api/torrent/resolve": api_resolve,
     "/api/torrent/info": api_info, "/api/torrent/list": api_list,
 }
-JSON_POST = {"/api/torrent/add": api_add, "/api/torrent/want": api_want, "/api/torrent/remove": api_remove}
-STREAM_GET = ("/api/torrent/stream", "/api/torrent/download", "/api/torrent/subtitle", "/api/torrent/compat")
+JSON_POST = {"/api/torrent/add": api_add, "/api/torrent/want": api_want, "/api/torrent/wantall": api_wantall,
+             "/api/torrent/pause": api_pause, "/api/torrent/remove": api_remove}
+STREAM_GET = ("/api/torrent/stream", "/api/torrent/download", "/api/torrent/subtitle", "/api/torrent/compat", "/api/torrent/zip")
+EXPOSE = "Content-Range, Content-Length, Content-Disposition, Accept-Ranges"
+DOWNLOAD_STALL = 900          # a download may wait for peers much longer than a video that is being watched
 
 
 # ------------------------------------------------------------- streaming --
@@ -155,6 +184,8 @@ def handle_stream(h, path, params):
     """Serve one of the STREAM_GET endpoints on handler ``h`` (a BaseHTTPRequestHandler)."""
     try:
         check_key(params, h.headers)
+        if path.endswith("/zip"):
+            return _serve_zip(h, params.get("id") or "", params.get("files") or "")
         ih, index = params.get("id") or "", int(params.get("file") or 0)
         fi = ENGINE.file_info(ih, index)
     except TorrentApiError as exc:
@@ -195,6 +226,7 @@ def handle_stream(h, path, params):
         h.send_header("Content-Disposition", _disposition(name))
         ENGINE.get(ih).keep = True
     h.send_header("Access-Control-Allow-Origin", "*")
+    h.send_header("Access-Control-Expose-Headers", EXPOSE)
     h.send_header("Cache-Control", "no-store")
     h.end_headers()
     if h.command == "HEAD":
@@ -209,8 +241,9 @@ def handle_stream(h, path, params):
             dead.set()
             raise
 
+    stall = DOWNLOAD_STALL if path.endswith("/download") else 90
     try:
-        ENGINE.serve(ih, index, start, end, write, alive=lambda: not dead.is_set())
+        ENGINE.serve(ih, index, start, end, write, alive=lambda: not dead.is_set(), stall_seconds=stall)
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
         pass                                           # the player moved on (seek / closed): normal
     except te.EngineError:
@@ -297,3 +330,76 @@ def _serve_compat(h, ih, index, fi, params):
         except Exception:
             pass
         h.close_connection = True
+
+
+class _Sink:
+    """A write-only, unseekable file for zipfile: the archive is produced while it is being sent."""
+    def __init__(self, write):
+        self._write = write
+        self.n = 0
+
+    def write(self, b):
+        self._write(bytes(b))
+        self.n += len(b)
+        return len(b)
+
+    def flush(self):
+        pass
+
+
+def _zip_name(path):
+    parts = [p for p in re.split(r"[\\/]+", path) if p and p not in (".", "..")]
+    return "/".join(parts) or "file"
+
+
+def _serve_zip(h, ih, files_param):
+    """Several files of a torrent as ONE .zip (stored, not compressed: video does not shrink). It starts at once and
+    follows the download, so one tap on a phone saves a whole folder with the browser's own download manager."""
+    e = ENGINE.get(ih)
+    ti = e.handle.torrent_file()
+    if ti is None:
+        return h._json({"error": "The torrent's file list is still being fetched.", "code": "no_metadata"}, 409)
+    infos = ENGINE.info(ih)
+    media = {f["index"]: f for f in infos["files"]}
+    try:
+        wanted = [int(x) for x in files_param.split(",") if x.strip() != ""] if files_param else []
+    except ValueError:
+        return h._json({"error": "Bad file list.", "code": "bad_file"}, 400)
+    if not wanted:
+        wanted = [i for i, f in media.items() if not f["subtitle"] or len(media) < 50]
+    wanted = [i for i in wanted if i in media]
+    if not wanted:
+        return h._json({"error": "No such files in this torrent.", "code": "no_file"}, 404)
+    ENGINE.want_files(ih, wanted, keep=True)
+    base = re.sub(r"[\\/:*?\"<>|]+", "_", infos["name"] or ih)[:80] or "torrent"
+    h.send_response(200)
+    h.send_header("Content-Type", "application/zip")
+    h.send_header("Content-Disposition", _disposition(base + ".zip"))
+    h.send_header("Access-Control-Allow-Origin", "*")
+    h.send_header("Access-Control-Expose-Headers", EXPOSE)
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    if h.command == "HEAD":
+        return
+    dead = threading.Event()
+
+    def write(b):
+        try:
+            h.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            dead.set()
+            raise
+
+    try:
+        with zipfile.ZipFile(_Sink(write), "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for i in wanted:
+                f = media[i]
+                zi = zipfile.ZipInfo(_zip_name(f["path"]), time.localtime(time.time())[:6])
+                zi.compress_type = zipfile.ZIP_STORED
+                with zf.open(zi, "w", force_zip64=True) as w:
+                    ENGINE.serve(ih, i, 0, max(0, f["size"] - 1), w.write, alive=lambda: not dead.is_set(), stall_seconds=DOWNLOAD_STALL) if f["size"] else None
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass
+    except te.EngineError:
+        pass                                              # stalled: the archive ends here and the browser reports it incomplete
+    h.close_connection = True

@@ -68,6 +68,38 @@ Press **b** or the pencil button. Everyone in the room draws on the same 16:9 sh
 
 > **About picture-in-picture:** YouTube's embedded player lives in a cross-origin iframe, so browsers do not allow a true OS-level PiP window for it. The miniplayer is an in-page floating player that keeps playing while you browse the app.
 
+## Download songs, videos and playlists to your device
+
+Every video, song, playlist, album and the queue has a **Download** button (the arrow icon on cards and rows, the player bar, the watch page, the queue drawer, album and playlist pages). Pick a format:
+
+- **Audio:** MP3 (192 kbps, tagged) or M4A (original quality, fastest).
+- **Video:** MP4 at up to 1080p / 720p / 480p / 360p.
+- **Playlists, albums and the queue** arrive as one `.zip` (up to 100 items; anything that fails is skipped and listed in `_not_downloaded.txt`).
+
+The server fetches the file with yt-dlp and converts it with ffmpeg (`pip install imageio-ffmpeg`, already in requirements; without ffmpeg you get the originals: m4a audio and progressive mp4), then your browser saves it normally. A **Downloads tray** (bottom left) shows progress, speed, time left, readable errors (private video, bot check, too long...), *Try again*, *Cancel* and *Save again*. Finished files stay on the server for 45 minutes. Torrents use *Save to device* on the torrent's file list.
+
+Options: `DOWNLOAD_KEY` (access key, falls back to `TORRENT_KEY`), `DL_MAX_MINUTES` (longest item, default 240), `DL_MAX_ITEMS` (default 100), `DL_PARALLEL` (simultaneous jobs, default 3). Please only download what you have the right to keep.
+
+If YouTube answers "sign in to confirm you are not a bot" on a hosted server, add cookies (see `.env` / `YT_COOKIES` below).
+
+## Remembering where you were (persistence)
+
+- **Songs and videos never silently restart.** A watchdog notices when YouTube's player starts over by itself (after minimising, restoring, switching tabs or apps) and puts it back where it was; deliberate seeks are never undone. Songs are remembered too.
+- **Resume everywhere.** Every video and torrent has its own saved position, kept in the browser. It is written every few seconds while playing, on pause, after a seek, and when the tab is hidden or closed, so a reload, a crash or a phone killing the tab no longer restarts a video. Opening something again continues from where you stopped (a toast offers "Start over"); finished videos start from the beginning.
+- **Progress bars** on thumbnails show how much you have watched. The torrent **Library** (sidebar) has *Continue*, *History*, *Saved* and *Saved to device* tabs.
+- **Torrents survive server restarts.** The server keeps its list (`.couchside-state.json`) and each torrent's metadata (`.meta/`) next to the downloads and picks up where it left off.
+- **Backup & restore** (sidebar footer) saves history, saved items, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
+
+## Torrent downloads to your own device
+
+Like uTorrent / qBittorrent, but through the browser. In a torrent's file list tick the files you want and choose **Save to device…**:
+
+- Chrome / Edge / Android Chrome: pick a file or a folder once and the download streams straight to disk, with pause, resume (HTTP Range), automatic retry and a "do not close this tab" warning.
+- Other browsers (Safari / iOS / Firefox): the files go through the browser's own download manager; **As .zip** bundles several files into one streamed archive (`GET /api/torrent/zip`).
+- *Keep on server* keeps the torrent on the server for later; *Pause / Resume transfer* controls the server-side download (`POST /api/torrent/pause`, `/api/torrent/wantall`).
+
+Torrent playback has full on-video controls: play/pause, double-tap to skip, seek bar with buffered and downloaded ranges, volume, speed, subtitles (including your own .srt / .vtt), audio track, playback mode, picture-in-picture, miniplayer and fullscreen.
+
 ## Torrent mode (stream or download, alone or together)
 Switch the **YouTube / Torrents** toggle in the header. Torrent mode lets you:
 - **Search torrent sites** (The Pirate Bay via its JSON API, YTS, Nyaa, 1337x, Internet Archive). Results from every source are merged; sources that are down or blocked are skipped and shown as such.
@@ -88,6 +120,21 @@ torrent search still works and the app says what is missing. (Manual equivalent:
 | `TORRENT_DOWN_KBPS` / `TORRENT_UP_KBPS` | Rate limits (0 = unlimited) |
 | `TORRENT_KEY` | If set, torrent API calls need this key (use on public hosts) |
 | `TORRENT_MIRRORS` | Override site mirrors, e.g. `1337x=https://a.example,https://b.example;tpb=https://apibay.org` |
+
+## Torrent mode on Windows: "No matching distribution found for libtorrent"
+
+`libtorrent` ships ready-made wheels only for Python 3.9 - 3.13. On Python 3.14 pip finds none, so install a supported Python next to it (3.13 is best) and build the venv with it:
+
+```bat
+py -0p                                  :: lists the Pythons you have
+py -3.13 -m venv venv                   :: (install Python 3.13 from python.org first if it is missing)
+venv\Scripts\activate
+python -m pip install -U pip
+pip install -r backend/requirements.txt
+python backend/server.py                :: should now say "torrent engine: libtorrent ..."
+```
+
+Delete any old `venv` folder first (a venv is tied to the Python that created it). Without libtorrent everything else still works.
 
 ## Run locally
 ```bash
@@ -176,6 +223,8 @@ python e2e/run_torrent_e2e.py                         # torrent mode (needs libt
 python e2e/run_music_e2e.py                           # Music mode (mocked YouTube Music): search, artist Shuffle all, albums, rooms, fallbacks
 python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, the music "Made for you" feed
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
+python e2e/run_dl_e2e.py                              # downloads: progress, errors, zip, formats, and the restart watchdog (fake yt-dlp)
+python e2e/run_v3_e2e.py                              # resume after reload, torrent controls, library, zip / save-to-device, phone layout
 ```
 The first e2e suite drives several browsers through a miniplayer and a multi-person room (sync, queue, lock, host handover, reload, server restart, mobile). The second one runs real WebRTC calls between browsers: two-way voice, camera on/off and renegotiation, screen share, reactions, settings, a reload mid-call, late joiners, every whiteboard tool, undo/redo, clear, PNG export, and a phone layout.
 `backend/tests/parse_cases.json` is shared by the Python and JavaScript URL parsers to keep them in sync.

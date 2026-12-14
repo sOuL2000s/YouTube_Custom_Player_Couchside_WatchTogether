@@ -1,4 +1,6 @@
 yt-dlp
-# Torrent mode (works out of the box on Linux/macOS/Windows with Python 3.9-3.13):
-libtorrent
+# Torrent mode needs libtorrent. It publishes wheels for Python 3.9-3.13 only; on Python 3.14+ pip finds nothing,
+# so the line is skipped there and the server still starts (YouTube / Music work; torrent mode shows a notice).
+# For torrents use Python 3.13 (or 3.12): see the README.
+libtorrent; python_version < "3.14"
 imageio-ffmpeg

@@ -35,6 +35,8 @@ async function post(path, body, opts = {}) {
 export const add = ({ magnet, url, keep = false }) => post('/api/torrent/add', { magnet, url, keep });
 export const addFile = (file, keep = false) => file.arrayBuffer().then((buf) => post('/api/torrent/upload', buf, { raw: true, query: keep ? '?keep=1' : '' }));
 export const want = (id, file, keep = false) => post('/api/torrent/want', { id, file, keep });
+export const wantAll = (id, files = [], keep = true) => post('/api/torrent/wantall', { id, files, keep });
+export const pause = (id, paused = true) => post('/api/torrent/pause', { id, paused });
 export const remove = (id) => post('/api/torrent/remove', { id });
 export const info = (id) => api('/api/torrent/info', { id, ...keyParam() }, { timeout: 15000, retry: false });
 export const list = () => api('/api/torrent/list', { ...keyParam() }, { timeout: 15000, retry: false });
@@ -45,6 +47,10 @@ const url = (path, params) => {
 };
 export const streamUrl = (id, file) => url('/api/torrent/stream', { id, file });
 export const downloadUrl = (id, file) => url('/api/torrent/download', { id, file });
+export const zipUrl = (id, files = []) => url('/api/torrent/zip', { id, ...(files.length ? { files: files.join(',') } : {}) });
+/** A fetch of the file's bytes from a given offset (the server honours Range), used by the in-page download manager. */
+export const fetchFile = (id, file, { from = 0, signal } = {}) =>
+  fetch(url('/api/torrent/download', { id, file }), { headers: from > 0 ? { Range: `bytes=${from}-` } : {}, signal, cache: 'no-store' });
 export const subtitleUrl = (id, file) => url('/api/torrent/subtitle', { id, file });
 export const compatUrl = (id, file, t = 0, mode = 'remux') => url('/api/torrent/compat', { id, file, t: Math.floor(t), mode });
 
@@ -84,3 +90,9 @@ export const fmtBytes = (n) => {
   return `${n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`;
 };
 export const fmtRate = (n) => `${fmtBytes(n)}/s`;
+export const fmtEta = (sec) => {
+  if (!isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `${Math.ceil(sec)} s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} min ${Math.floor(sec % 60)} s`;
+  return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
+};
