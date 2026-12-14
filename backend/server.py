@@ -541,8 +541,8 @@ def ytdlp_extract(url, *, flat=True, items=None, comments=None, slots=None):
         opts["proxy"] = PROXY
     yt_args = opts["extractor_args"].get("youtube")
     opts.update({k: v for k, v in ytdl_env.base_options().items() if k != "extractor_args"})
-    if ytdl_env.base_options().get("extractor_args", {}).get("youtube"):
-        opts["extractor_args"]["youtube"] = {**(yt_args or {}), **ytdl_env.base_options()["extractor_args"]["youtube"]}
+    for k, v in ytdl_env.base_options().get("extractor_args", {}).items():
+        opts["extractor_args"][k] = {**(yt_args or {}), **v} if k == "youtube" else v
     pool = slots or _extract_slots
     if not pool.acquire(timeout=SLOT_WAIT):
         raise ApiError(503, "busy", "The server is busy right now. Trying again in a moment.", detail="all extraction slots in use")
@@ -2111,6 +2111,7 @@ def main():
     print(f"Couchside running at http://localhost:{PORT}")
     print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}; "
           f"ffmpeg (compatibility mode): {torrent_engine.find_ffmpeg() or 'missing (pip install imageio-ffmpeg)'}")
+    print(f"  YouTube PO tokens: {ytdl_env.pot_status()}" + ("" if ytdl_env.pot_status() != "off" else " (run build.sh, or set YT_PO_TOKEN)"))
     print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; downloads may fail)'}")
     print(f"  downloads: {'ready' if media_dl.available() else 'need yt-dlp'}; mp3/mp4 conversion {'on' if torrent_engine.find_ffmpeg() else 'off (pip install imageio-ffmpeg)'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"

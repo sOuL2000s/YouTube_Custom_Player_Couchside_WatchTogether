@@ -74,6 +74,26 @@ def client_sets(with_cookies=False):
     return out
 
 
+def pot_home():
+    """Folder of the bgutil token generator (built by build.sh), or "" when it is not installed."""
+    for p in (os.environ.get("POT_SERVER_HOME", ""), os.path.join(os.path.dirname(os.path.abspath(__file__)), "bgutil-pot", "server")):
+        if p and os.path.isfile(os.path.join(p, ".built")):
+            return p
+    return ""
+
+
+def pot_status():
+    """'auto' when tokens are generated automatically, 'manual' for YT_PO_TOKEN, else 'off'."""
+    try:                                       # find, do not import: yt-dlp itself loads the plugin
+        import importlib.util
+        plugin = importlib.util.find_spec("yt_dlp_plugins") is not None
+    except Exception:
+        plugin = False
+    if plugin and pot_home():
+        return "auto"
+    return "manual" if os.environ.get("YT_PO_TOKEN") else "off"
+
+
 def base_options(clients=None):
     """Options every yt-dlp call should carry."""
     o = {}
@@ -89,8 +109,14 @@ def base_options(clients=None):
     vd = os.environ.get("YT_VISITOR_DATA", "").strip()
     if vd:
         yt["visitor_data"] = [vd]
+    ea = {}
     if yt:
-        o["extractor_args"] = {"youtube": yt}
+        ea["youtube"] = yt
+    home = pot_home()
+    if home:                                   # automatic PO tokens (bgutil plugin, script mode)
+        ea["youtubepot-bgutilscript"] = {"server_home": [home]}
+    if ea:
+        o["extractor_args"] = ea
     return o
 
 
@@ -104,4 +130,4 @@ def looks_blocked(exc):
 
 
 def describe():
-    return {"js_runtime": runtime_name(), "clients": len(client_sets()) - 1}
+    return {"js_runtime": runtime_name(), "clients": len(client_sets()) - 1, "po_token": pot_status()}

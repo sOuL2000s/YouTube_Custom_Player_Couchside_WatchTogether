@@ -79,6 +79,12 @@ YouTube blocks most **datacenter IP addresses** (Render, Railway, Fly, AWS ...).
 
 After changing environment variables redeploy; the start-up log shows `js runtime for YouTube: deno` and `cookies: on` when they are active. Playback itself (the embedded player) keeps working either way; only search details, playlists and downloads depend on the server being allowed in.
 
+### Automatic PO tokens (no environment variables needed)
+
+`backend/build.sh` (used by `render.yaml` as the build command) installs the open-source **bgutil** token generator next to the server (`backend/bgutil-pot/`, built with Node 22+ if the host has it, otherwise with the Deno that pip installs). The `bgutil-ytdlp-pot-provider` yt-dlp plugin then asks it for a fresh YouTube "PO token" whenever yt-dlp needs one, so you do **not** have to copy tokens by hand. Check it in the start-up log (`YouTube PO tokens: auto`) or at `/api/dl/info` (`"po_token": "auto"`). Locally: `bash backend/build.sh` once (needs `git` and Node 22+ or Deno). If the build step cannot install it, the deploy still succeeds and the line reads `off`.
+
+Be realistic: a PO token makes requests look more like a real browser, but it does **not** guarantee that YouTube accepts a datacenter IP. If downloads still fail on Render, add `YT_COOKIES` or use your own computer.
+
 ## Download songs, videos and playlists to your device
 
 Every video, song, playlist, album and the queue has a **Download** button (the arrow icon on cards and rows, the player bar, the watch page, the queue drawer, album and playlist pages). Pick a format:

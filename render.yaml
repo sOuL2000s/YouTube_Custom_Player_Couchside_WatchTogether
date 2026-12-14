@@ -3,7 +3,7 @@ services:
     name: couchside-watch-party-api
     runtime: python
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: bash build.sh
     startCommand: python server.py
     plan: free
     envVars:
