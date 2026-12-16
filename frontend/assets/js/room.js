@@ -9,7 +9,7 @@ import { backend, ensureBackend } from './api.js';
 import { store, uid } from './util.js';
 import { toast } from './toast.js';
 import {
-  hooks, bgHooks, playItem, playNext, getYT, isReady, setRate, openPlaylistContext, showOverlay, clearOverlay,
+  hooks, bgHooks, markSeek, playItem, playNext, getYT, isReady, setRate, openPlaylistContext, showOverlay, clearOverlay,
   PLAYING, PAUSED, BUFFERING, ENDED,
 } from './player.js';
 
@@ -416,9 +416,9 @@ function syncLocal({ kind = 'sync', initial = false } = {}) {
   try {
     if (!st.playing) {
       if (ps === PLAYING || ps === BUFFERING) { lastRemoteAt = cmdAt.pause = Date.now(); bgHooks.userPause(); yt.pauseVideo(); }
-      if (Math.abs(local - st.pos) > 0.7) { lastRemoteAt = Date.now(); remoteSeek = { to: st.pos, at: Date.now() }; yt.seekTo(st.pos, true); }
+      if (Math.abs(local - st.pos) > 0.7) { lastRemoteAt = Date.now(); remoteSeek = { to: st.pos, at: Date.now() }; markSeek(); yt.seekTo(st.pos, true); }
     } else {
-      if (Math.abs(local - target) > tolerance) { lastRemoteAt = Date.now(); remoteSeek = { to: target, at: Date.now() }; yt.seekTo(target, true); }
+      if (Math.abs(local - target) > tolerance) { lastRemoteAt = Date.now(); remoteSeek = { to: target, at: Date.now() }; markSeek(); yt.seekTo(target, true); }
       if (ps !== PLAYING && ps !== BUFFERING) { lastRemoteAt = cmdAt.play = Date.now(); bgHooks.userPlay(); yt.playVideo(); watchForBlockedPlay(); }
     }
     if (Math.abs((st.rate || 1) - S.settings.rate) > 0.01) { lastRemoteAt = cmdAt.rate = Date.now(); setRate(st.rate || 1); }
@@ -575,7 +575,7 @@ function driftCheck() {
   if (Math.abs(local - target) > 2) {
     lastRemoteAt = now;
     remoteSeek = { to: target, at: now };
-    try { getYT().seekTo(target, true); } catch { /* ignore */ }
+    try { markSeek(); getYT().seekTo(target, true); } catch { /* ignore */ }
   }
 }
 

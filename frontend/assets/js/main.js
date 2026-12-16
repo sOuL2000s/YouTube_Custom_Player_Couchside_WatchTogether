@@ -4,7 +4,7 @@ import { S, on, emit, loadPersisted, saveSettings, requestPersistentStorage } fr
 import { onRoute, startRouter, importLocationPath } from './router.js';
 import { ensureBackend } from './api.js';
 import { VIEWS } from './views.js';
-import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, getYT, isReady, playItem, togglePip, openWatchPage, closePlayer } from './player.js';
+import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, getYT, isReady, seekTo, playItem, togglePip, openWatchPage, closePlayer } from './player.js';
 import { initControls, toggleQueue } from './controls.js';
 import { initH5Controls } from './h5ctl.js';
 import { openBackupDialog } from './backup.js';
@@ -27,7 +27,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = t;
   setIcon($('#btnTheme'), t === 'dark' ? 'sun' : 'moon', 20);
   $('#btnTheme').setAttribute('aria-label', t === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'dark' ? '#0f0f0f' : '#eaeff8');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'dark' ? '#0f0f0f' : '#f1ecfa');
 }
 
 // Navigation layout: 'full' (wide screens, pushes the page), 'rail' (icons only; opening it overlays the page),
@@ -200,7 +200,7 @@ function onKey(e) {
     e.preventDefault();
     fn();
   } else if (/^[0-9]$/.test(e.key) && hasVid && isReady()) {
-    try { const yt = getYT(); yt.seekTo((yt.getDuration() || 0) * (+e.key / 10), true); } catch { /* ignore */ }
+    try { const yt = getYT(); seekTo((yt.getDuration() || 0) * (+e.key / 10)); } catch { /* ignore */ }
   }
 }
 

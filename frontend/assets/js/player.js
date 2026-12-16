@@ -25,8 +25,32 @@ let relatedTimer = null;
 let lastPosSave = 0;
 let armedFor = null;
 let good = null;               // {id, t}: the last position this video was really playing at (restart watchdog)
-let lastLoadAt = 0, lastInputAt = 0, recovering = 0;           // id of the video whose position the player is really reporting (never save a position before that)
+let lastLoadAt = 0, lastInputAt = 0, recovering = 0, lastSeekAt = 0, seekTarget = null;           // id of the video whose position the player is really reporting (never save a position before that)
 let rateAppliedFor = null;
+
+// ------------------------------------------------ position cache (temporary) --
+// id -> { t: seconds, at: when }. The last spot each video was really at in this browser session. It survives a reload
+// (sessionStorage) and is only ever moved forward by normal playback or by a seek we know about, so when the embed
+// silently starts a video over (minimise / maximise, iframe reload, stream restart ...) we still know where it was and
+// can put it back. A finished video, and "Start over", clear it.
+const POS_KEY = 'ytp.posCache';
+const POS_MAX = 40;
+let posCache = {};
+try { posCache = JSON.parse(sessionStorage.getItem(POS_KEY) || '{}') || {}; } catch { posCache = {}; }
+let posWritten = 0;
+function writePosCache(force = false) {
+  const now = Date.now();
+  if (!force && now - posWritten < 1500) return;
+  posWritten = now;
+  const ids = Object.keys(posCache);
+  if (ids.length > POS_MAX) ids.sort((a, b) => posCache[a].at - posCache[b].at).slice(0, ids.length - POS_MAX).forEach((k) => delete posCache[k]);
+  try { sessionStorage.setItem(POS_KEY, JSON.stringify(posCache)); } catch { /* private mode / full */ }
+}
+function cachePosition(id, t) { posCache[id] = { t: Math.floor(t), at: Date.now() }; writePosCache(); }
+function forgetPosition(id) { if (id && posCache[id]) { delete posCache[id]; writePosCache(true); } }
+export const cachedPosition = (id) => posCache[id]?.t || 0;
+/** Call when something other than playback moves the playhead on purpose (a room sync, a number key ...). */
+export function markSeek() { lastSeekAt = Date.now(); seekTarget = null; }
 const unplayable = new Set();          // ids that errored this session, skipped by auto-advance
 
 export const isReady = () => ready;
@@ -97,13 +121,13 @@ export function initPlayer() {
   });
   setInterval(tick, 250);
   // the position is written whenever the page may go away (tab hidden, closed, phone locked, app switched)
-  window.addEventListener('pagehide', () => flushPosition());
+  window.addEventListener('pagehide', () => { flushPosition(); writePosCache(true); });
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, () => { lastInputAt = Date.now(); }, { capture: true, passive: true });
-  window.addEventListener('blur', () => { lastInputAt = Date.now(); });                  // a click inside YouTube's own controls moves focus into the iframe
+  window.addEventListener('blur', () => { lastInputAt = Date.now(); lastSeekAt = Date.now(); });                  // a click inside YouTube's own controls moves focus into the iframe
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { lastInputAt = 0; setTimeout(() => { if (ready && S.ui.state === -1) maybeRecover('visible'); }, 1500); } });
   window.addEventListener('pageshow', (e) => { if (e.persisted) setTimeout(() => { if (ready && S.ui.state === -1) maybeRecover('pageshow'); }, 1500); });
   window.addEventListener('beforeunload', () => flushPosition());
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPosition(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushPosition(); writePosCache(true); } });
   window.addEventListener('freeze', () => flushPosition());
   bindMediaSession();
   on('settings', applyNativeFlags);
@@ -171,6 +195,7 @@ function onStateChange(e) {
     flushPosition();                                    // paused: remember exactly where
   } else if (st === ENDED) {
     good = null;
+    forgetPosition(S.current?.id);
     finishProgress();
     onEnded();
   }
@@ -371,6 +396,8 @@ export function playItem(raw, opts = {}) {
   let resumed = 0;
   if (start == null && !opts.fromRoom && !opts.noResume && !hooks.active() && canResume(item)) {
     resumed = resumePoint(item.id, item.music ? 3 * 3600e3 : 0);          // a song only picks up where it was left within a few hours; a video always does
+    const spot = cachedPosition(item.id);                                  // this session's last known spot: covers short positions and ones not saved yet
+    if (spot >= 3 && spot > resumed && !(item.duration && item.duration - spot < 15)) resumed = spot;
     if (resumed > 0) start = resumed;
   }
   if (start == null && restoredTorrent) start = S.current.start || null;
@@ -378,6 +405,7 @@ export function playItem(raw, opts = {}) {
   errorRetries = 0;
   rateAppliedFor = null;
   armedFor = null;
+  if (start >= 3) cachePosition(item.id, start); else forgetPosition(item.id);          // this load decides where it begins; the cache follows (a room or "start over" must not be undone)
   S.current = { ...item, start, end };
   S.ui.time = 0;
   S.ui.dur = item.duration || 0;
@@ -412,6 +440,9 @@ export function togglePlay() {
 export function seekTo(sec) {
   if (!ready) return;
   lastInputAt = Date.now();
+  lastSeekAt = Date.now();
+  seekTarget = sec;
+  if (S.current?.id) { if (sec < 1) forgetPosition(S.current.id); else cachePosition(S.current.id, sec); }
   if (good && S.current?.id === good.id) good.t = Math.max(0, sec);
   try { yt.seekTo(Math.max(0, sec), true); } catch { /* ignore */ }
   clearTimeout(seekFlush);
@@ -516,27 +547,45 @@ export function flushPosition() {
  * beginning without the person asking for it, put it back. A person's own seek (keyboard, our bar, YouTube's bar,
  * dragging) is recognised by recent input and never undone.
  */
-function watchPosition(cur) {
+function watchPosition(cur, st) {
   const c = S.current;
-  if (!c?.id || S.native || isTorrent(c) || S.ui.live) return;
+  if (!c?.id || S.native || S.ui.live || !canResume(c)) return;
   const now = Date.now();
-  if (good && good.id === c.id && cur < 3 && good.t > 20 && now - lastInputAt > 5000 && now - lastLoadAt > 6000) {
-    if (maybeRecover('jump')) return;
+  if (now - lastLoadAt < 3500) return;                                  // still loading: the reported time is not this video's yet
+  if (st !== PLAYING && st !== PAUSED && st !== BUFFERING) return;
+  if (yt === ytPlayer) {                                                // never trust a time that belongs to another video
+    try { const vd = yt.getVideoData && yt.getVideoData(); if (vd?.video_id && vd.video_id !== c.id) return; } catch { return; }
   }
-  if (cur > 1) { if (!good || good.id !== c.id) good = { id: c.id, t: cur }; else if (cur > good.t - 0.5 || now - lastInputAt < 5000) good.t = cur; }
+  const e = posCache[c.id];
+  if (seekTarget != null && now - lastSeekAt > 900 && Math.abs(cur - seekTarget) < 2.5) { lastSeekAt = 0; seekTarget = null; }   // the jump has landed: later drops are not ours
+  const intended = now - lastSeekAt < 4000;                             // a seek we know about (our bar, keys, a room, YouTube's own bar)
+  if (!intended && e && e.t >= 8 && cur < 3) { if (maybeRecover('jump')) return; }
+  if (cur >= 1 && (!e || intended || cur >= e.t - 12 || cur >= 20)) {          // a sudden drop to the very start is held back until it is dealt with
+    cachePosition(c.id, cur);
+    if (!good || good.id !== c.id) good = { id: c.id, t: cur }; else good.t = cur;
+  }
 }
 
+/** The video started over by itself: put it back where the cache says it was. */
 function maybeRecover(why) {
   const c = S.current;
-  if (!c?.id || !good || good.id !== c.id || good.t < 8 || S.native || isTorrent(c)) return false;
+  if (!c?.id || S.native) return false;
+  const e = posCache[c.id];
+  const at = e && e.t >= 8 ? e.t : 0;
+  if (!at) return false;
   const now = Date.now();
-  if (now - lastLoadAt < 6000 || now - lastInputAt < 5000 || recovering > 3) return false;
-  let dur = 0; try { dur = yt.getDuration() || S.ui.dur || 0; } catch { /* ignore */ }
-  if (dur && dur - good.t < 10) return false;                          // it had really finished
+  if (now - lastLoadAt < 3500 || now - lastSeekAt < 4000 || recovering > 4) return false;
+  let dur = 0; try { dur = yt.getDuration() || S.ui.dur || c.duration || 0; } catch { dur = S.ui.dur || c.duration || 0; }
+  if (dur && dur - at < 10) return false;                              // it had really finished
   recovering++;
-  setTimeout(() => { recovering = 0; }, 60000);
-  const at = good.t;
+  setTimeout(() => { recovering = Math.max(0, recovering - 1); }, 30000);
   toast(`Picked up again at ${fmtDuration(at)}`, { timeout: 2500 });
+  const live = [PLAYING, PAUSED, BUFFERING].includes(S.ui.state);
+  if (isTorrent(c)) {
+    if (ready && isH5() && live) { seekTo(at); return true; }          // the file is loaded: just move the playhead
+    return false;                                                      // still connecting: the load itself starts at the right place
+  }
+  if (live && yt === ytPlayer) { seekTo(at); return true; }            // iframe alive: no reload needed
   loadNow({ id: c.id, start: at, end: c.end || null, autoplay: S.ui.state !== PAUSED });
   return true;
 }
@@ -564,7 +613,7 @@ function tick() {
   S.ui.time = cur;
   S.ui.dur = dur;
   S.ui.live = live || S.current?.live_status === 'is_live';
-  if (S.ui.state === PLAYING) watchPosition(cur);
+  watchPosition(cur, st);
   if (S.ui.state === PLAYING && Date.now() - lastPosSave > 2500) flushPosition();
   // the native YouTube controls can change volume / mute: stay in sync
   if (typeof vol === 'number' && (vol !== S.settings.volume || muted !== S.settings.muted)) {
