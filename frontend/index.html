@@ -12,6 +12,14 @@
   <meta name="application-name" content="Couchside">
   <title>Couchside – watch, talk and sketch together</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Couchside">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="format-detection" content="telephone=no">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body data-route="home">
@@ -46,22 +54,27 @@
 
 <div id="scrim" class="scrim"></div>
 <nav id="sidebar" aria-label="Main">
-  <a class="nav-item only-torrent" data-route="torrents" href="#/torrents"><span data-icon="search"></span><span class="nav-label">Find torrents</span></a>
-  <a class="nav-item only-torrent" data-route="torrents-open" href="#/torrents/open"><span data-icon="link"></span><span class="nav-label">Open magnet / file</span></a>
-  <a class="nav-item only-torrent" data-route="torrents-library" href="#/torrents/library"><span data-icon="history"></span><span class="nav-label">Library</span></a>
-  <a class="nav-item only-torrent" data-route="torrents-transfers" href="#/torrents/transfers"><span data-icon="download"></span><span class="nav-label">Transfers</span></a>
-  <a class="nav-item only-music" data-route="music" href="#/music"><span data-icon="music"></span><span class="nav-label">Music home</span></a>
-  <a class="nav-item only-music" data-route="music-search" href="#/music/search"><span data-icon="search"></span><span class="nav-label">Search music</span></a>
-  <a class="nav-item only-yt" data-route="home" href="#/"><span data-icon="home"></span><span class="nav-label">Home</span></a>
-  <a class="nav-item yt-music" data-route="history" href="#/history"><span data-icon="history"></span><span class="nav-label">History</span></a>
-  <a class="nav-item yt-music" data-route="saved" href="#/saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
-  <a class="nav-item" id="navQueue" href="#"><span data-icon="queue"></span><span class="nav-label">Queue</span></a>
+  <div class="sb-head">
+    <a class="logo" href="#/" aria-label="Couchside home"><span class="logo-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="28" height="28"><circle cx="12" cy="16" r="10" fill="#ff3366"/><circle cx="21" cy="16" r="10" fill="#8f6bff" fill-opacity=".9"/><path d="M10.2 11.2v9.6l8-4.8z" fill="#fff"/></svg></span><span class="logo-text">Couchside</span></a>
+    <button type="button" id="sbClose" class="icon-btn" aria-label="Close menu" data-icon="x"></button>
+  </div>
+  <a class="nav-item only-torrent" data-route="torrents" href="#/torrents" data-short="Find" title="Find torrents"><span data-icon="search"></span><span class="nav-label">Find torrents</span></a>
+  <a class="nav-item only-torrent" data-route="torrents-open" href="#/torrents/open" data-short="Magnet" title="Open magnet / file"><span data-icon="link"></span><span class="nav-label">Open magnet / file</span></a>
+  <a class="nav-item only-torrent" data-route="torrents-library" href="#/torrents/library" data-short="Library" title="Library"><span data-icon="history"></span><span class="nav-label">Library</span></a>
+  <a class="nav-item only-torrent" data-route="torrents-transfers" href="#/torrents/transfers" data-short="Transfers" title="Transfers"><span data-icon="download"></span><span class="nav-label">Transfers</span></a>
+  <a class="nav-item only-music" data-route="music" href="#/music" data-short="Music" title="Music home"><span data-icon="music"></span><span class="nav-label">Music home</span></a>
+  <a class="nav-item only-music" data-route="music-search" href="#/music/search" data-short="Search" title="Search music"><span data-icon="search"></span><span class="nav-label">Search music</span></a>
+  <a class="nav-item only-yt" data-route="home" href="#/" data-short="Home" title="Home"><span data-icon="home"></span><span class="nav-label">Home</span></a>
+  <a class="nav-item yt-music" data-route="history" href="#/history" data-short="History" title="History"><span data-icon="history"></span><span class="nav-label">History</span></a>
+  <a class="nav-item yt-music" data-route="saved" href="#/saved" data-short="Saved" title="Saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
+  <a class="nav-item" id="navQueue" href="#" data-short="Queue" title="Queue"><span data-icon="queue"></span><span class="nav-label">Queue</span></a>
   <div class="nav-foot">
-    <button type="button" class="nav-item" id="navTheme"><span data-icon="sun"></span><span class="nav-label">Switch theme</span></button>
-    <button type="button" class="nav-item" id="navHelp"><span data-icon="keyboard"></span><span class="nav-label">Keyboard shortcuts</span></button>
+    <button type="button" class="nav-item" id="navTheme" data-short="Theme" title="Switch theme"><span data-icon="sun"></span><span class="nav-label">Switch theme</span></button>
+    <button type="button" class="nav-item" id="navHelp" data-short="Shortcuts" title="Keyboard shortcuts"><span data-icon="keyboard"></span><span class="nav-label">Keyboard shortcuts</span></button>
   </div>
   <div class="nav-foot always">
-    <button type="button" class="nav-item" id="navBackup"><span data-icon="download"></span><span class="nav-label">Backup &amp; restore</span></button>
+    <button type="button" class="nav-item" id="navInstall" data-short="Install" title="Install app"><span data-icon="plus"></span><span class="nav-label">Install app</span></button>
+    <button type="button" class="nav-item" id="navBackup" data-short="Backup" title="Backup & restore"><span data-icon="download"></span><span class="nav-label">Backup &amp; restore</span></button>
   </div>
 </nav>
 
@@ -107,7 +120,7 @@
     <button id="btnAuto" class="icon-btn" aria-label="Autoplay" title="Autoplay next" data-icon="refresh"></button>
     <button id="btnMute" class="icon-btn" aria-label="Mute" title="Mute (m)" data-icon="volume"></button>
     <input id="vol" type="range" min="0" max="100" value="100" aria-label="Volume">
-    <button id="btnDownload" class="icon-btn" aria-label="Download this to your device" title="Download to your device" data-icon="download" disabled></button>
+    <button id="btnDownload" class="icon-btn" aria-label="Save this torrent to your device" title="Save to your device" data-icon="download" hidden></button>
     <button id="btnMini" class="icon-btn" aria-label="Miniplayer" aria-pressed="false" title="Miniplayer (i)" data-icon="mini"></button>
     <button id="btnTheater" class="icon-btn hide-narrow" aria-label="Theater mode" title="Theater (t)" data-icon="theater"></button>
     <button id="btnFull" class="icon-btn" aria-label="Fullscreen" title="Fullscreen (f)" data-icon="expand"></button>
@@ -120,7 +133,7 @@
 
 <aside id="queueDrawer" class="drawer" hidden aria-label="Queue">
   <div class="page-head"><h2>Queue</h2>
-    <div><button id="queueDownload" class="btn" title="Download everything in the queue as a .zip">Download</button> <button id="queueClear" class="btn">Clear</button> <button id="queueClose" class="icon-btn" aria-label="Close queue" data-icon="x"></button></div></div>
+    <div><button id="queueClear" class="btn">Clear</button> <button id="queueClose" class="icon-btn" aria-label="Close queue" data-icon="x"></button></div></div>
   <div id="queueBody"></div>
 </aside>
 
@@ -129,6 +142,7 @@
 <div id="modal" class="modal" hidden></div>
 <div id="liveAnnounce" class="sr-only" aria-live="polite"></div>
 <noscript><p style="padding:2rem">This app needs JavaScript.</p></noscript>
+<script>(function(){try{var w=innerWidth,st=JSON.parse(localStorage.getItem("ytp.settings")||"{}");document.body.dataset.nav=w<=700?"drawer":(w<1280||st.sidebar===false)?"rail":"full"}catch(e){document.body.dataset.nav="full"}})()</script>
 <script type="module" src="assets/js/main.js"></script>
 </body>
 </html>

@@ -1,12 +1,11 @@
 // Bottom player bar + queue drawer.
 import { $, h, icon, setIcon, clear, fmtDuration, thumbFor, clamp, hueOf } from './util.js';
 import { R, roomActive } from './room.js';
-import { S, on, emit, queue, saveSettings } from './state.js';
+import { S, on, emit, queue, saveSettings, isTorrent } from './state.js';
 import {
   togglePlay, playNext, playPrev, seekTo, setVolume, toggleMute, toggleFullscreen, playQueueAt, playCtxAt, openWatchPage, setCtx, PLAYING, BUFFERING,
 } from './player.js';
-import { videoRow } from './ui.js';
-import { downloadButton, canShowButton, openDownloadMenu, openDownloadManyMenu, downloadable } from './dl.js';
+import { videoRow, openTorrentFiles } from './ui.js';
 import { toast } from './toast.js';
 
 const q = (s) => $(s);
@@ -20,15 +19,10 @@ export function initControls() {
   q('#btnNext').addEventListener('click', () => playNext());
   q('#btnPrev').addEventListener('click', playPrev);
   q('#btnMute').addEventListener('click', toggleMute);
-  const dlBtn = q('#btnDownload');
-  const syncDl = () => { dlBtn.disabled = !(S.current && canShowButton(S.current)); };
-  dlBtn.addEventListener('click', () => { if (S.current) openDownloadMenu(S.current, dlBtn); });
+  const dlBtn = q('#btnDownload');                       // only torrents can be saved to the device: this opens the file list
+  const syncDl = () => { dlBtn.hidden = !(S.current && isTorrent(S.current) && S.current.torrent?.hash); };
+  dlBtn.addEventListener('click', () => { if (S.current) openTorrentFiles(S.current); });
   on('current', syncDl); syncDl();
-  q('#queueDownload').addEventListener('click', (e) => {
-    const list = [...S.queue, ...(S.ctx?.items || [])].filter(downloadable);
-    const seen = new Set(); const items = list.filter((i) => !seen.has(i.id) && seen.add(i.id));
-    openDownloadManyMenu({ title: 'Couchside queue', items, anchor: e.currentTarget, music: items.every((i) => i.music) });
-  });
   q('#btnFull').addEventListener('click', toggleFullscreen);
   q('#btnShuffle').addEventListener('click', () => saveSettings({ shuffle: !S.settings.shuffle }));
   q('#btnLoop').addEventListener('click', () => saveSettings({ loop: { off: 'all', all: 'one', one: 'off' }[S.settings.loop] || 'off' }));
@@ -182,7 +176,7 @@ function paintQueue() {
         compact: true, active: it.qid === S.queueCur && S.current?.id === it.id,
         actions: h('div', { class: 'row-btns' },
           h('button', { class: 'icon-btn', 'aria-label': 'Play now', title: 'Play now', onClick: () => playQueueAt(i) }, icon('play', 18)),
-          canShowButton(it) && downloadButton(it),
+          isTorrent(it) && it.torrent?.hash && h('button', { class: 'icon-btn', 'aria-label': 'Save to device', title: 'Save to device', onClick: () => openTorrentFiles(it) }, icon('download', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Move up', title: 'Move up', disabled: i === 0, onClick: () => queue.move(i, i - 1) }, icon('arrowUp', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Move down', title: 'Move down', disabled: i === S.queue.length - 1, onClick: () => queue.move(i, i + 1) }, icon('arrowDown', 18)),
           h('button', { class: 'icon-btn', 'aria-label': 'Remove', title: 'Remove', onClick: () => queue.removeAt(i) }, icon('x', 18))),
@@ -206,7 +200,7 @@ function paintQueue() {
     body.append(h('h3', { class: 'drawer-sub' }, `From "${c.title}"`),
       h('div', { class: 'rows' }, c.items.slice(Math.max(0, c.index), Math.max(0, c.index) + 30).map((it, k) => {
         const i = Math.max(0, c.index) + k;
-        return videoRow(it, { compact: true, active: i === c.index, actions: h('div', { class: 'row-btns' }, h('button', { class: 'icon-btn', 'aria-label': 'Play', onClick: () => playCtxAt(i) }, icon('play', 18)), canShowButton(it) && downloadButton(it)) });
+        return videoRow(it, { compact: true, active: i === c.index, actions: h('div', { class: 'row-btns' }, h('button', { class: 'icon-btn', 'aria-label': 'Play', onClick: () => playCtxAt(i) }, icon('play', 18)), isTorrent(it) && it.torrent?.hash && h('button', { class: 'icon-btn', 'aria-label': 'Save to device', title: 'Save to device', onClick: () => openTorrentFiles(it) }, icon('download', 18))) });
       })));
   }
 }

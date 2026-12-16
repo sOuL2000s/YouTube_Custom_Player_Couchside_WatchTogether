@@ -57,6 +57,13 @@ function useEngine(kind) {
  */
 export const hooks = { active: () => false, load: null, ended: null, detach: null, reattach: null };
 
+/**
+ * Background playback (bg.js) plugs in here. `intercept(state)` runs before the rest of the app hears about a player
+ * state change and returns true to swallow it (a pause forced by the system while the page was hidden is resumed
+ * quietly instead of being treated as the person pausing). The other hooks tell it what the person asked for.
+ */
+export const bgHooks = { intercept: () => false, userPlay: () => {}, userPause: () => {}, reset: () => {} };
+
 // ------------------------------------------------------------- bootstrap --
 function loadYouTubeApi() {
   return new Promise((resolve, reject) => {
@@ -152,6 +159,7 @@ function onYtState(e) { if (yt === ytPlayer) onStateChange(e); }
 function onStateChange(e) {
   const st = e.data;
   S.ui.state = st;
+  if (bgHooks.intercept(st)) return;                      // a pause forced by the OS while the page was hidden: resumed quietly
   emit('player:state', st);
   if ((st === -1 || st === CUED) && maybeRecover('state')) return;
   if (st === PLAYING) {
@@ -290,6 +298,7 @@ function loadNow({ id, start = 0, end = null, autoplay = true }) {
     const args = { videoId: id };
     if (start) args.startSeconds = start;
     if (end) args.endSeconds = end;
+    if (autoplay) bgHooks.userPlay(); else bgHooks.userPause();
     try {
       if (autoplay) yt.loadVideoById(args); else yt.cueVideoById(args);
     } catch (err) {
@@ -388,16 +397,16 @@ export function playItem(raw, opts = {}) {
 }
 
 // ---------------------------------------------------------------- controls --
-export function play() { if (ready && S.current) { try { yt.playVideo(); } catch { /* ignore */ } } }
-export function pause() { if (ready) { try { yt.pauseVideo(); } catch { /* ignore */ } } }
+export function play() { bgHooks.userPlay(); if (ready && S.current) { try { yt.playVideo(); } catch { /* ignore */ } } }
+export function pause() { bgHooks.userPause(); if (ready) { try { yt.pauseVideo(); } catch { /* ignore */ } } }
 
 export function togglePlay() {
   if (!ready || !S.current) return;
   let st = -1;
   try { st = yt.getPlayerState(); } catch { return; }
-  if (st === PLAYING || st === BUFFERING) yt.pauseVideo();
-  else if (st === ENDED) { yt.seekTo(0, true); yt.playVideo(); }
-  else yt.playVideo();
+  if (st === PLAYING || st === BUFFERING) { bgHooks.userPause(); yt.pauseVideo(); }
+  else if (st === ENDED) { bgHooks.userPlay(); yt.seekTo(0, true); yt.playVideo(); }
+  else { bgHooks.userPlay(); yt.playVideo(); }
 }
 
 export function seekTo(sec) {
@@ -1009,6 +1018,7 @@ export function closePlayer() {
   };
 
   // 1) nothing may start playing behind our back: pending loads, torrent connections, retry / skip timers
+  bgHooks.reset();
   tLoad++;
   pendingLoad = null;
   clearTimeout(stallTimer); clearInterval(skipTimer); clearTimeout(relatedTimer);

@@ -21,7 +21,6 @@ A small, dependency-light API (only ``yt-dlp``) that powers the frontend:
     GET /api/feed?channels=UC..,UC.. latest uploads of many channels (public RSS)
     GET /api/music/search | home | new | artist | songs | album | playlist   YouTube Music catalogue (see ytmusic.py)
     POST /api/foryou                 personalised feed from a taste summary (see recommend.py)
-    GET /api/dl/status | file ; POST /api/dl/start | cancel   save songs / videos / playlists to the device (see media_dl.py)
     GET /api/room/ice                STUN/TURN servers for voice, video and screen sharing (WebRTC)
 
     Torrent mode (see torrent_api.py / torrent_search.py / torrent_engine.py):
@@ -77,7 +76,6 @@ import ytmusic
 import recommend as recommend_mod
 import innertube
 import rooms as rooms_mod
-import media_dl
 import ytdl_env
 import torrent_api
 import torrent_engine
@@ -1833,7 +1831,6 @@ def api_foryou(body):
 
 ROUTES = {
     "/api/room/ice": api_room_ice,
-    "/api/dl/status": media_dl.job_status, "/api/dl/info": lambda _p: media_dl.status(),
     "/api/music/status": api_music_status, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
     "/api/music/new": _music(api_music_new), "/api/music/artist": api_music_artist, "/api/music/songs": api_music_artist_songs,
     "/api/music/album": api_music_album, "/api/music/playlist": api_music_playlist, "/api/music/radio": api_music_radio,
@@ -1868,7 +1865,6 @@ ROUTES["/api/torrent/status"] = torrent_api.api_status
 
 POST_ROUTES = {
     **{path: _torrent_post(fn) for path, fn in torrent_api.JSON_POST.items()},
-    "/api/dl/start": media_dl.start, "/api/dl/cancel": media_dl.cancel,
     "/api/room/create": lambda b: ROOMS.create(b),
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
@@ -1922,14 +1918,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path.rstrip("/") == "/api/room/stream":
             self._room_stream(parts)
-        elif parts.path.rstrip("/") == "/api/dl/file":
-            params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
-            try:
-                media_dl.serve(self, params)
-            except ApiError as exc:
-                self._json(exc.payload(), exc.status)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                self.close_connection = True
         elif parts.path.rstrip("/") in torrent_api.STREAM_GET:
             params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
             try:
@@ -1986,7 +1974,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             length = 0
         if length <= 0:
             return {}
-        if length > (4 * 1024 * 1024 if self.path.startswith('/api/dl/') else rooms_mod.MAX_BODY):
+        if length > rooms_mod.MAX_BODY:
             raise ApiError(413, "too_large", "Request body is too large.")
         raw = self.rfile.read(length)
         try:
@@ -2103,7 +2091,6 @@ def _configure_torrents():
 
 def main():
     _configure_torrents()
-    media_dl.configure(api_error=ApiError, cookie_file=COOKIE_FILE, proxy=PROXY, find_ffmpeg=torrent_engine.find_ffmpeg)
     _load_home()
     if os.environ.get("YT_HOME_WARM", "1") not in ("0", "false", ""):
         threading.Thread(target=warm_home_loop, daemon=True).start()
@@ -2112,8 +2099,7 @@ def main():
     print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}; "
           f"ffmpeg (compatibility mode): {torrent_engine.find_ffmpeg() or 'missing (pip install imageio-ffmpeg)'}")
     print(f"  YouTube PO tokens: {ytdl_env.pot_status()}" + ("" if ytdl_env.pot_status() != "off" else " (run build.sh, or set YT_PO_TOKEN)"))
-    print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; downloads may fail)'}")
-    print(f"  downloads: {'ready' if media_dl.available() else 'need yt-dlp'}; mp3/mp4 conversion {'on' if torrent_engine.find_ffmpeg() else 'off (pip install imageio-ffmpeg)'}")
+    print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; search details may be limited)'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"
           f"{'  cookies: on' if COOKIE_FILE else ''}{'  proxy: on' if PROXY else ''}")
     try:

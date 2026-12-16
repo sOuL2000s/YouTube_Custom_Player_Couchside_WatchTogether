@@ -1,0 +1,28 @@
+{
+  "id": "./",
+  "name": "Couchside – watch, talk and sketch together",
+  "short_name": "Couchside",
+  "description": "Watch YouTube, listen to music and stream torrents together in sync, with voice, video, screen sharing and a shared whiteboard.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0f0f0f",
+  "theme_color": "#0f0f0f",
+  "categories": ["entertainment", "music", "social", "video"],
+  "launch_handler": { "client_mode": "focus-existing" },
+  "icons": [
+    { "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Music", "short_name": "Music", "description": "Songs, albums and artists", "url": "./#/music", "icons": [{ "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Torrents", "short_name": "Torrents", "description": "Search, stream and save torrents", "url": "./#/torrents", "icons": [{ "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Saved", "short_name": "Saved", "description": "Videos you saved for later", "url": "./#/saved", "icons": [{ "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  ]
+}

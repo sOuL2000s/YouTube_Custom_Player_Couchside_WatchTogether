@@ -9,7 +9,7 @@ import { backend, ensureBackend } from './api.js';
 import { store, uid } from './util.js';
 import { toast } from './toast.js';
 import {
-  hooks, playItem, playNext, getYT, isReady, setRate, openPlaylistContext, showOverlay, clearOverlay,
+  hooks, bgHooks, playItem, playNext, getYT, isReady, setRate, openPlaylistContext, showOverlay, clearOverlay,
   PLAYING, PAUSED, BUFFERING, ENDED,
 } from './player.js';
 
@@ -415,11 +415,11 @@ function syncLocal({ kind = 'sync', initial = false } = {}) {
   const tolerance = initial || kind === 'seek' || kind === 'reject' ? 0.7 : 1.5;
   try {
     if (!st.playing) {
-      if (ps === PLAYING || ps === BUFFERING) { lastRemoteAt = cmdAt.pause = Date.now(); yt.pauseVideo(); }
+      if (ps === PLAYING || ps === BUFFERING) { lastRemoteAt = cmdAt.pause = Date.now(); bgHooks.userPause(); yt.pauseVideo(); }
       if (Math.abs(local - st.pos) > 0.7) { lastRemoteAt = Date.now(); remoteSeek = { to: st.pos, at: Date.now() }; yt.seekTo(st.pos, true); }
     } else {
       if (Math.abs(local - target) > tolerance) { lastRemoteAt = Date.now(); remoteSeek = { to: target, at: Date.now() }; yt.seekTo(target, true); }
-      if (ps !== PLAYING && ps !== BUFFERING) { lastRemoteAt = cmdAt.play = Date.now(); yt.playVideo(); watchForBlockedPlay(); }
+      if (ps !== PLAYING && ps !== BUFFERING) { lastRemoteAt = cmdAt.play = Date.now(); bgHooks.userPlay(); yt.playVideo(); watchForBlockedPlay(); }
     }
     if (Math.abs((st.rate || 1) - S.settings.rate) > 0.01) { lastRemoteAt = cmdAt.rate = Date.now(); setRate(st.rate || 1); }
   } catch { /* the player is mid-load; the next state or drift check will catch up */ }

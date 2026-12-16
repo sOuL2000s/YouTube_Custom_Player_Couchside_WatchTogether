@@ -1,5 +1,5 @@
 // App entry: wires router, views, player shell, sidebar, theme and keyboard shortcuts.
-import { $, $$, h, icon, setIcon, clear, debounce } from './util.js';
+import { $, $$, h, icon, setIcon, clear, debounce, store } from './util.js';
 import { S, on, emit, loadPersisted, saveSettings, requestPersistentStorage } from './state.js';
 import { onRoute, startRouter, importLocationPath } from './router.js';
 import { ensureBackend } from './api.js';
@@ -8,10 +8,11 @@ import { initPlayer, syncShell, togglePlay, seekBy, setVolume, toggleMute, toggl
 import { initControls, toggleQueue } from './controls.js';
 import { initH5Controls } from './h5ctl.js';
 import { openBackupDialog } from './backup.js';
-import { initDownloads } from './dl.js';
 import { initSearch, focusSearch, setSearchText } from './search.js';
 import { initWakeup } from './wakeup.js';
 import { initMini } from './mini.js';
+import { initPWA } from './pwa.js';
+import { initBackground } from './bg.js';
 import { initRoomUI, openRoomDialog, closeDrawer as closeRoomDrawer } from './roomui.js';
 import { initCallUI, callKey } from './callui.js';
 import { closeMenu } from './ui.js';
@@ -26,11 +27,23 @@ function applyTheme() {
   document.documentElement.dataset.theme = t;
   setIcon($('#btnTheme'), t === 'dark' ? 'sun' : 'moon', 20);
   $('#btnTheme').setAttribute('aria-label', t === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'dark' ? '#0f0f0f' : '#ffffff');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'dark' ? '#0f0f0f' : '#eaeff8');
 }
 
+// Navigation layout: 'full' (wide screens, pushes the page), 'rail' (icons only; opening it overlays the page),
+// 'drawer' (phones: hidden until opened). The user's expand/collapse choice only matters on wide screens.
+const NAV_WIDE = 1280, NAV_PHONE = 700;
+function navMode() {
+  const w = window.innerWidth;
+  if (w <= NAV_PHONE) return 'drawer';
+  if (w < NAV_WIDE) return 'rail';
+  return S.settings.sidebar ? 'full' : 'rail';
+}
 function applySidebar() {
   document.body.classList.toggle('sidebar-collapsed', !S.settings.sidebar);
+  const mode = navMode();
+  if (document.body.dataset.nav !== mode) document.body.classList.remove('sidebar-open');
+  document.body.dataset.nav = mode;
 }
 
 // ----------------------------------------------------------------- routes --
@@ -74,6 +87,7 @@ function renderRoute(r) {
 // ------------------------------------------------------------------- init --
 function init() {
   loadPersisted();
+  store.del('ytp.dlJobs');                            // leftovers of the removed YouTube download tray
   $$('[data-icon]').forEach((el) => el.prepend(icon(el.dataset.icon, +el.dataset.size || 20)));
   applyTheme();
   applySidebar();
@@ -83,18 +97,29 @@ function init() {
   initSearch();
   initPlayer();
   initH5Controls();
-  initDownloads();
   initControls();
   initMini();
   initRoomUI();
   initCallUI();
   initTaste();
+  initBackground();
+  initPWA();
 
   $('#btnTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
   $('#btnMenu').addEventListener('click', () => {
-    if (window.matchMedia('(max-width: 1000px)').matches) document.body.classList.toggle('sidebar-open');
+    if (window.innerWidth < NAV_WIDE) document.body.classList.toggle('sidebar-open');
     else { saveSettings({ sidebar: !S.settings.sidebar }); applySidebar(); }
   });
+  $('#sbClose').addEventListener('click', () => document.body.classList.remove('sidebar-open'));
+  window.addEventListener('resize', applySidebar, { passive: true });
+  // swipe the open drawer / overlay towards the left edge to close it
+  let sx = null, sy = 0;
+  $('#sidebar').addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  $('#sidebar').addEventListener('touchend', (e) => {
+    if (sx == null) return;
+    const dx = e.changedTouches[0].clientX - sx, dy = Math.abs(e.changedTouches[0].clientY - sy);
+    sx = null; if (dx < -60 && dy < 50) document.body.classList.remove('sidebar-open');
+  }, { passive: true });
   $('#scrim').addEventListener('click', () => document.body.classList.remove('sidebar-open'));
   $$('.nav-item').forEach((a) => a.addEventListener('click', () => document.body.classList.remove('sidebar-open')));
   $('#navQueue').addEventListener('click', (e) => { e.preventDefault(); toggleQueue(true); });

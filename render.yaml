@@ -13,13 +13,12 @@ services:
         value: "4"            # Render's free disk is small; oldest idle torrents are evicted automatically
       - key: TORRENT_MAX_ACTIVE
         value: "3"
-    # Downloads / search blocked by YouTube on Render's IPs ("Failed to extract any player response", HTTP 403)? Set YT_COOKIES
-    # (see README, "Downloads on cloud hosts") or run the backend on your own computer. deno + yt-dlp-ejs install via requirements.txt.
+    # Search details blocked by YouTube on Render's IPs ("Failed to extract any player response", HTTP 403)? Set YT_COOKIES
+    # (see README) or run the backend elsewhere. Playback itself uses YouTube's embedded player and does not depend on this.
     # Optional (fixes "Sign in to confirm you're not a bot" on datacenter IPs):
     #   YT_COOKIES      - contents of a Netscape cookies.txt from a throwaway YouTube account
     #   YT_PROXY        - e.g. http://user:pass@host:port (residential proxy)
     #   YT_PO_TOKEN / YT_VISITOR_DATA - advanced: a YouTube PO token (see README)
-    #   DL_MAX_MINUTES / DL_MAX_ITEMS / DL_PARALLEL - download limits (README: Download songs...)
     #   YT_MAX_CONCURRENCY - parallel yt-dlp jobs (default 3)
     #   Torrent mode installs automatically (libtorrent + bundled ffmpeg). Tune with TORRENT_* variables, see README.
     #   TURN_URLS + TURN_SECRET (or TURN_USERNAME + TURN_CREDENTIAL) - relay for voice/video/screen share on strict networks.
@@ -37,6 +36,12 @@ services:
       - path: /*
         name: Referrer-Policy
         value: strict-origin-when-cross-origin
+      - path: /sw.js                      # the service worker must never be served from a stale cache
+        name: Cache-Control
+        value: no-cache
+      - path: /manifest.webmanifest
+        name: Cache-Control
+        value: no-cache
     routes:
       - type: rewrite
         source: /*

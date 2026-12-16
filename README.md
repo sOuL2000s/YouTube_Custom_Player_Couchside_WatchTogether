@@ -68,11 +68,11 @@ Press **b** or the pencil button. Everyone in the room draws on the same 16:9 sh
 
 > **About picture-in-picture:** YouTube's embedded player lives in a cross-origin iframe, so browsers do not allow a true OS-level PiP window for it. The miniplayer is an in-page floating player that keeps playing while you browse the app.
 
-## Downloads (and search) on cloud hosts: "Failed to extract any player response", HTTP 403
+## Search on cloud hosts: "Failed to extract any player response", HTTP 403
 
-YouTube blocks most **datacenter IP addresses** (Render, Railway, Fly, AWS ...). On such hosts yt-dlp logs `Failed to extract any player response`, `HTTP Error 403` or "Sign in to confirm you're not a bot", and downloads fail. It is not a bug in the app. What the server now does by itself: it installs a JavaScript runtime (`deno`) plus yt-dlp's solver scripts (`yt-dlp[default]`), and tries several YouTube player clients one after the other before giving up. If YouTube still refuses, use one of these (most reliable first):
+YouTube blocks most **datacenter IP addresses** (Render, Railway, Fly, AWS ...). On such hosts yt-dlp logs `Failed to extract any player response`, `HTTP Error 403` or "Sign in to confirm you're not a bot", and search details can fail. It is not a bug in the app. What the server now does by itself: it installs a JavaScript runtime (`deno`) plus yt-dlp's solver scripts (`yt-dlp[default]`), and tries several YouTube player clients one after the other before giving up. If YouTube still refuses, use one of these (most reliable first):
 
-1. **Run Couchside on your own computer** (`python backend/server.py`) - a home connection is almost never blocked, and downloads then save straight to your machine.
+1. **Run Couchside on your own computer** (`python backend/server.py`) - a home connection is almost never blocked, and everything works therehine.
 2. **Cookies** - on the host set `YT_COOKIES` to the contents of a Netscape `cookies.txt` exported from a *throwaway* Google account that is signed in to YouTube (use a browser extension such as "Get cookies.txt LOCALLY", export while on youtube.com, then paste the whole file as the value). Do not use your main account: automated use can get an account flagged.
 3. **Residential proxy** - `YT_PROXY=http://user:pass@host:port`.
 4. **PO token** (advanced) - `YT_PO_TOKEN` (e.g. `web.gvs+XXXX`) and `YT_VISITOR_DATA`, see the yt-dlp wiki "PO Token Guide".
@@ -83,21 +83,23 @@ After changing environment variables redeploy; the start-up log shows `js runtim
 
 `backend/build.sh` (used by `render.yaml` as the build command) installs the open-source **bgutil** token generator next to the server (`backend/bgutil-pot/`, built with Node 22+ if the host has it, otherwise with the Deno that pip installs). The `bgutil-ytdlp-pot-provider` yt-dlp plugin then asks it for a fresh YouTube "PO token" whenever yt-dlp needs one, so you do **not** have to copy tokens by hand. Check it in the start-up log (`YouTube PO tokens: auto`) or at `/api/dl/info` (`"po_token": "auto"`). Locally: `bash backend/build.sh` once (needs `git` and Node 22+ or Deno). If the build step cannot install it, the deploy still succeeds and the line reads `off`.
 
-Be realistic: a PO token makes requests look more like a real browser, but it does **not** guarantee that YouTube accepts a datacenter IP. If downloads still fail on Render, add `YT_COOKIES` or use your own computer.
+Be realistic: a PO token makes requests look more like a real browser, but it does **not** guarantee that YouTube accepts a datacenter IP. If searches still fail on Render, add `YT_COOKIES` or use your own computer.
 
-## Download songs, videos and playlists to your device
+## Install as an app (PWA) and background play
 
-Every video, song, playlist, album and the queue has a **Download** button (the arrow icon on cards and rows, the player bar, the watch page, the queue drawer, album and playlist pages). Pick a format:
+Couchside is an installable web app: on Android / desktop Chrome and Edge use **Install app** in the side menu (or the browser's install icon); on iPhone / iPad use Safari **Share -> Add to Home Screen**. It then opens full screen with its own icon, and the app shell loads even when offline (videos and search still need a connection).
 
-- **Audio:** MP3 (192 kbps, tagged) or M4A (original quality, fastest).
-- **Video:** MP4 at up to 1080p / 720p / 480p / 360p.
-- **Playlists, albums and the queue** arrive as one `.zip` (any length; anything that fails is skipped and listed in `_not_downloaded.txt`).
+**Background playback is best effort** - what the browser lets a web page do:
+- **Android (Chrome / Edge / Samsung Internet) and desktop:** audio keeps going when you switch apps or lock the screen, with lock-screen / notification controls (play, pause, next, previous, seek). If the system pauses the page when it is hidden, Couchside resumes it. Your own pause is respected, and a pause never leaks into a Watch Together room.
+- **Torrent video** (plain HTML5 video) switches to a real system picture-in-picture window when you leave the app, where the browser supports it.
+- **YouTube video** is YouTube's embedded player in a cross-origin iframe; no browser lets a web page turn that into a system PiP window, and YouTube may stop it in the background on some devices. The in-app miniplayer works inside the app only.
+- **iPhone / iPad:** iOS suspends the embedded YouTube player when the app is not on screen. Torrent video and audio can use native PiP; YouTube cannot.
 
-The server fetches the file with yt-dlp and converts it with ffmpeg (`pip install imageio-ffmpeg`, already in requirements; without ffmpeg you get the originals: m4a audio and progressive mp4), then your browser saves it normally. A **Downloads tray** (bottom left) shows progress, speed, time left, readable errors (private video, bot check, too long...), *Try again*, *Cancel* and *Save again*. Finished files stay on the server for 45 minutes. Torrents use *Save to device* on the torrent's file list.
+Updates: the service worker (`frontend/sw.js`) uses network-first caching, so a redeploy shows up on the next open. Bump `VERSION` in `sw.js` if you ever need to force-clear caches.
 
-Options: `DOWNLOAD_KEY` (access key, falls back to `TORRENT_KEY`), `DL_MAX_MINUTES` (longest item, default 240), `DL_MAX_ITEMS` (default 0 = unlimited), `DL_PARALLEL` (simultaneous jobs, default 3). Please only download what you have the right to keep.
+## No YouTube downloads (torrents only)
 
-If YouTube blocks a hosted server, see the section above ("Downloads on cloud hosts").
+Saving YouTube videos / songs to your device was removed: YouTube blocks datacenter IPs (cookies and proxies did not hold up), and its developer policies do not allow downloading through the embedded player. **Torrent** items still have **Save to device** (see below).
 
 ## Remembering where you were (persistence)
 
@@ -240,7 +242,6 @@ python e2e/run_torrent_e2e.py                         # torrent mode (needs libt
 python e2e/run_music_e2e.py                           # Music mode (mocked YouTube Music): search, artist Shuffle all, albums, rooms, fallbacks
 python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, the music "Made for you" feed
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
-python e2e/run_dl_e2e.py                              # downloads: progress, errors, zip, formats, and the restart watchdog (fake yt-dlp)
 python e2e/run_v3_e2e.py                              # resume after reload, torrent controls, library, zip / save-to-device, phone layout
 ```
 The first e2e suite drives several browsers through a miniplayer and a multi-person room (sync, queue, lock, host handover, reload, server restart, mobile). The second one runs real WebRTC calls between browsers: two-way voice, camera on/off and renegotiation, screen share, reactions, settings, a reload mid-call, late joiners, every whiteboard tool, undo/redo, clear, PNG export, and a phone layout.
