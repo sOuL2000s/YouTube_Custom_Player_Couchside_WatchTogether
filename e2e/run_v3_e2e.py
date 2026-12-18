@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""v3 features against the real server + real libtorrent: resume after reload, torrent controls, library, save-to-device,
-zip download, and phone layout. Usage: python e2e/run_v3_e2e.py [--shots DIR]"""
+"""v3 features with in-browser torrents (a seeder page + local WebRTC tracker): resume after reload, torrent controls, library,
+save-to-device, zip download, and phone layout. Usage: python e2e/run_v3_e2e.py [--shots DIR]"""
 import argparse, io, os, socket, subprocess, sys, tempfile, time, zipfile
 from playwright.sync_api import sync_playwright
 
@@ -21,17 +21,10 @@ def wait(fn, timeout=10.0, step=0.15):
         except Exception: pass
         PUMP[0].wait_for_timeout(int(step * 1000))
     return False
-s = socket.socket(); s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]; s.close()
-BASE = f"http://localhost:{PORT}"
-hf = os.path.join(tempfile.mkdtemp(), "hash")
-server = subprocess.Popen([sys.executable, os.path.join(HERE, "torrent_dev_server.py"), str(PORT), hf], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-for _ in range(150):
-    try:
-        socket.create_connection(("127.0.0.1", PORT), 0.2).close()
-        if os.path.exists(hf) and open(hf).read(): break
-    except OSError: pass
-    time.sleep(0.2)
-IH = open(hf).read().strip()
+from torrent_rig import Rig, FLAGS
+rig = Rig()
+BASE = rig.base
+IH = None
 
 def page(browser, w=1366, h=800, mobile=False):
     ctx = browser.new_context(viewport={"width": w, "height": h}, is_mobile=mobile, has_touch=mobile, accept_downloads=True)
@@ -50,7 +43,8 @@ shot = lambda pg, n: pg.screenshot(path=os.path.join(args.shots, n + ".png")) if
 
 try:
   with sync_playwright() as p:
-    browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
+    browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True, args=FLAGS)
+    IH = rig.seed(browser)
     A = page(browser); PUMP[0] = A
     A.goto(f"{BASE}/#/torrents/watch/{IH}/0")
     check("torrent plays", wait(lambda: vid(A, "v.currentTime") > 1, 60))
@@ -82,17 +76,18 @@ try:
     A.goto(f"{BASE}/#/torrents/t/{IH}")
     check("files page lists files with checkboxes", wait(lambda: A.locator(".bt-file input[type=checkbox]").count() >= 2, 40))
     shot(A, "desktop-files")
-    # zip endpoint
-    data = A.evaluate("""async (ih) => { const r = await fetch('/api/torrent/zip?id='+ih+'&files=0,2'); const b = new Uint8Array(await r.arrayBuffer()); return {s:r.status, n:b.length, arr:Array.from(b)}; }""", IH)
+    # zip, built on the device
+    A.evaluate("import('/assets/js/tapi.js').then(T => T.wantAll('%s', [], true))" % IH)
+    data = A.evaluate("""async (ih) => { const T = await import('/assets/js/tapi.js'); const u = await T.zipUrl(ih, [0, 1], 'demo'); const r = await fetch(u); const b = new Uint8Array(await r.arrayBuffer()); return {s:r.status, n:b.length, arr:Array.from(b)}; }""", IH)
     ok = False
     try:
         z = zipfile.ZipFile(io.BytesIO(bytes(data["arr"]))); ok = z.testzip() is None and len(z.namelist()) == 2
         names = z.namelist()
     except Exception as e: names = str(e)
-    check("zip endpoint returns a valid zip with 2 files", ok, (data["s"], data["n"], names))
-    # save to device (headless chrome has no picker for http://localhost? it does, so use download fallback via saveFile)
-    r = A.evaluate("""async (ih) => { const D = await import('/assets/js/devdl.js'); const j = await D.saveFile(ih, 0, 'clip.mp4'); await new Promise(r=>setTimeout(r,100)); return typeof j; }""", IH)
-    check("devdl.saveFile runs without throwing", r in ("object", "string", "undefined"), r)
+    check("the device builds a valid zip with 2 files", ok, (data["s"], data["n"], names))
+    # save to device (headless Chrome has no picker without a click, so this takes the plain-download route)
+    r = A.evaluate("""async (ih) => { const D = await import('/assets/js/devdl.js'); try { const j = await D.saveFile({hash: ih, file: 0, name: 'clip.mp4', size: 592121}); await new Promise(r=>setTimeout(r,300)); return 'ok'; } catch (e) { return 'threw: ' + e; } }""", IH)
+    check("devdl.saveFile runs without throwing", r == "ok", r)
     A.wait_for_timeout(500)
     check("no JS errors (desktop)", not A.errors, A.errors[:3])
 
@@ -124,6 +119,6 @@ try:
     check("no JS errors (mobile)", not M.errors, M.errors[:3])
     browser.close()
 finally:
-    server.terminate()
+    rig.stop()
 print(f"\n{sum(results)}/{len(results)} checks passed")
 sys.exit(0 if all(results) else 1)

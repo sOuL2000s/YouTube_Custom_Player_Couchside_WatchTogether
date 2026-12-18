@@ -17,6 +17,7 @@ import { initRoomUI, openRoomDialog, closeDrawer as closeRoomDrawer } from './ro
 import { initCallUI, callKey } from './callui.js';
 import { closeMenu } from './ui.js';
 import { initTaste } from './taste.js';
+import { initLyricsUI } from './lyricsui.js';
 
 let cleanup = null;
 let renderSeq = 0;
@@ -104,6 +105,11 @@ function init() {
   initTaste();
   initBackground();
   initPWA();
+  initLyricsUI();
+
+  // torrents live on this device: pick up unfinished downloads again once the app is idle, and say when one completes
+  setTimeout(() => import('./btclient.js').then((m) => m.resumeKept()).catch(() => {}), 2500);
+  on('torrent:done', ({ name }) => import('./toast.js').then((m) => m.toast(`Downloaded to this device: ${name || 'torrent'}`, { timeout: 5000 })));
 
   $('#btnTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
   $('#btnMenu').addEventListener('click', () => {
@@ -188,6 +194,7 @@ function onKey(e) {
     n: () => e.shiftKey && playNext(), p: () => e.shiftKey && playPrev(),
     t: () => { saveSettings({ theater: !S.settings.theater }); document.querySelector('.watch')?.classList.toggle('theater', S.settings.theater); emit('route:soft'); },
     q: () => toggleQueue(),
+    y: () => emit('lyrics:toggle'),
     s: () => saveSettings({ shuffle: !S.settings.shuffle }),
     r: () => saveSettings({ loop: { off: 'all', all: 'one', one: 'off' }[S.settings.loop] || 'off' }),
     w: () => openRoomDialog(),

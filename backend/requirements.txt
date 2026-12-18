@@ -2,8 +2,8 @@
 yt-dlp[default]
 bgutil-ytdlp-pot-provider==2.0.2   # automatic YouTube PO tokens; build.sh installs its generator
 deno
-# Torrent mode needs libtorrent. It publishes wheels for Python 3.9-3.13 only; on Python 3.14+ pip finds nothing,
-# so the line is skipped there and the server still starts (YouTube / Music work; torrent mode shows a notice).
-# For torrents use Python 3.13 (or 3.12): see the README.
-libtorrent; python_version < "3.14"
-imageio-ffmpeg
+# Lyrics for Music mode (backend/lyrics.py): LRCLIB is queried directly; syncedlyrics is the fallback provider chain
+# and rapidfuzz makes title/artist matching fast and accurate (the code still works without either).
+syncedlyrics
+rapidfuzz
+# Torrents need no server packages: they run in the visitor's browser (WebTorrent, vendored under frontend/assets/vendor).

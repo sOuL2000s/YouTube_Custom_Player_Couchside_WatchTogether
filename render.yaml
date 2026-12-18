@@ -8,11 +8,7 @@ services:
     plan: free
     envVars:
       - key: PYTHON_VERSION
-        value: 3.12.8        # libtorrent ships wheels for this version
-      - key: TORRENT_MAX_GB
-        value: "4"            # Render's free disk is small; oldest idle torrents are evicted automatically
-      - key: TORRENT_MAX_ACTIVE
-        value: "3"
+        value: 3.12.8
     # Search details blocked by YouTube on Render's IPs ("Failed to extract any player response", HTTP 403)? Set YT_COOKIES
     # (see README) or run the backend elsewhere. Playback itself uses YouTube's embedded player and does not depend on this.
     # Optional (fixes "Sign in to confirm you're not a bot" on datacenter IPs):
@@ -20,7 +16,9 @@ services:
     #   YT_PROXY        - e.g. http://user:pass@host:port (residential proxy)
     #   YT_PO_TOKEN / YT_VISITOR_DATA - advanced: a YouTube PO token (see README)
     #   YT_MAX_CONCURRENCY - parallel yt-dlp jobs (default 3)
-    #   Torrent mode installs automatically (libtorrent + bundled ffmpeg). Tune with TORRENT_* variables, see README.
+    #   Torrents run in each visitor's browser, so this server needs no disk or libtorrent for them.
+    #   WEBTORRENT_TRACKERS - optional comma separated wss:// trackers for those in-browser torrents.
+    #   LRCLIB_URL      - optional lyrics API base (default https://lrclib.net).
     #   TURN_URLS + TURN_SECRET (or TURN_USERNAME + TURN_CREDENTIAL) - relay for voice/video/screen share on strict networks.
     #   STUN_URLS       - override the default public STUN servers. See README ("Optional: TURN relay").
     #   CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN, or METERED_DOMAIN + METERED_API_KEY - hosted TURN with a free tier:

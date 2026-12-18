@@ -180,7 +180,7 @@ export function exportData() {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith('ytp.') && k !== 'ytp.torrentKey') out[k] = JSON.parse(localStorage.getItem(k));
+      if (k && k.startsWith('ytp.') && k !== 'ytp.torrentKey' && k !== 'ytp.btDevice' && k !== 'ytp.btFolder' && k !== 'ytp.lyricsCache') out[k] = JSON.parse(localStorage.getItem(k));
     }
   } catch { /* ignore */ }
   return { app: 'couchside', version: 1, exported: new Date().toISOString(), data: out };
@@ -189,7 +189,7 @@ export function importData(blob) {
   if (!blob || blob.app !== 'couchside' || typeof blob.data !== 'object') throw new Error('That is not a Couchside backup file.');
   let n = 0;
   for (const [k, v] of Object.entries(blob.data)) {
-    if (!k.startsWith('ytp.') || k === 'ytp.torrentKey') continue;
+    if (!k.startsWith('ytp.') || k === 'ytp.torrentKey' || k === 'ytp.btDevice' || k === 'ytp.btFolder' || k === 'ytp.lyricsCache') continue;
     store.set(k, v);
     n++;
   }

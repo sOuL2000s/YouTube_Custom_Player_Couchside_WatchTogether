@@ -919,10 +919,12 @@ async function nextRelated() {
 }
 
 // ------------------------------------------------------------------ torrents --
-// A torrent file is played through the same control bar as a YouTube video: the server streams the file over
-// HTTP (Range requests, pieces prioritised around the playhead) and the HTML5 adapter exposes the IFrame API.
+// A torrent file is played through the same control bar as a YouTube video. The torrent runs ON THIS DEVICE (btclient.js):
+// the pieces are downloaded by this browser and written to its own storage, and the service worker streams the file to
+// the <video> element with Range support (pieces around the playhead come first). The HTML5 adapter exposes the IFrame API.
 function stopTorrentWatch() {
   if (tCtl?.timer) clearInterval(tCtl.timer);
+  if (tCtl?.subUrls) tCtl.subUrls.forEach((u) => URL.revokeObjectURL(u));
   tCtl = null;
 }
 
@@ -936,25 +938,25 @@ async function loadTorrent(item, { start = 0, autoplay = true }) {
   useEngine('h5');
   clearOverlay();
   stopTorrentWatch();
-  tCtl = { id: t.hash, file: t.file, info: null, timer: null, mode: 'native' };
-  showOverlay({ icon: 'download', title: 'Connecting to peers…', text: 'Fetching the torrent details. This can take a little while when few people are sharing it.', actions: [] });
+  tCtl = { id: t.hash, file: t.file, info: null, timer: null, subUrls: [] };
+  showOverlay({ icon: 'download', title: 'Connecting to peers…', text: 'Fetching the torrent details from other people sharing it. This can take a little while.', actions: [] });
   const progress = (inf) => {
     if (my !== tLoad) return;
     const bits = [];
     if (inf.peers != null) bits.push(`${inf.peers} peer${inf.peers === 1 ? '' : 's'}`);
     if (inf.down) bits.push(tapi.fmtRate(inf.down));
-    setTorrentStatus(inf.has_metadata ? 'Buffering' : 'Looking for peers', bits.join(' · '));
+    setTorrentStatus(inf.has_metadata ? (S.ui.state === PLAYING ? 'Playing' : 'Buffering') : 'Looking for peers', bits.join(' · '));
     const c = els.overlay?.querySelector('p');
-    if (c && !els.overlay.hidden && !inf.has_metadata) c.textContent = bits.length ? bits.join(' · ') : 'Looking for peers…';
+    if (c && !els.overlay.hidden && !inf.has_metadata) c.textContent = inf.no_peers ? 'No peers yet. Browsers only meet peers that use WebRTC, so some torrents never connect.' : (bits.length ? bits.join(' · ') : 'Looking for peers…');
   };
   try {
     await tapi.add({ magnet: t.magnet });
-    const inf = await tapi.whenReady(t.hash, { onProgress: progress });
+    const inf = await tapi.whenReady(t.hash, { onProgress: progress, timeout: 120000 });
     if (my !== tLoad) return;
-    const file = inf.files.find((f) => f.index === t.file) || inf.files.find((f) => f.kind === 'video') || inf.files[0];
+    const file = inf.files.find((f) => f.index === t.file) || inf.files.find((f) => f.kind === 'video') || inf.files.find((f) => f.kind === 'audio') || inf.files[0];
     if (!file) throw new Error('This torrent has no files.');
     t.file = file.index;
-    await tapi.want(t.hash, file.index, false);
+    await tapi.want(t.hash, file.index, false);             // fetch the whole file behind the playhead, not just a buffer
     if (my !== tLoad) return;
     tCtl.info = inf;
     tCtl.file = file.index;
@@ -966,17 +968,12 @@ async function loadTorrent(item, { start = 0, autoplay = true }) {
       persistCurrent();
       emit('current', S.current);
     }
-    const subs = inf.files.filter((f) => f.subtitle);
-    attachSubtitles(subs);
-    const useCompat = !file.native;                         // mkv, avi ... are repackaged on the fly by the server
-    tCtl.mode = useCompat ? 'remux' : 'native';
-    const url = tapi.streamUrl(t.hash, file.index);
+    attachSubtitles(inf.files.filter((f) => f.subtitle), my);
+    const url = await tapi.streamUrl(t.hash, file.index);
+    if (my !== tLoad) return;
     clearOverlay();
-    h5.load(url, {
-      start, autoplay, duration: S.current?.duration || 0,
-      compatBuilder: useCompat ? (at) => tapi.compatUrl(t.hash, file.index, at, tCtl.mode === 'transcode' ? 'transcode' : 'remux') : null,
-    });
-    // the download progress shown next to the player
+    h5.load(url, { start, autoplay, duration: S.current?.duration || 0 });
+    // the download progress shown next to the player: read from this device's own client, so it can be frequent
     tCtl.timer = setInterval(async () => {
       try {
         const cur = await tapi.info(t.hash);
@@ -984,15 +981,15 @@ async function loadTorrent(item, { start = 0, autoplay = true }) {
         tCtl.info = cur;
         progress(cur);
         emit('torrent:info', cur);
-      } catch { /* the engine may be busy; try again */ }
-    }, 2000);
+      } catch { /* the torrent may be restarting; try again */ }
+    }, 1000);
     // metadata may have found a duration we did not know yet
     setTimeout(() => { if (my === tLoad && !S.current.duration) { const d = h5.getDuration(); if (d > 0) { S.current.duration = Math.round(d); emit('current', S.current); } } }, 4000);
     stallTimer && clearTimeout(stallTimer);
   } catch (err) {
     if (my !== tLoad) return;
     showOverlay({
-      icon: 'alert', title: "Couldn't start this torrent",
+      icon: 'alert', title: err?.code === 'no_peers' ? 'No peers found' : "Couldn't start this torrent",
       text: err.message || 'The torrent could not be opened.',
       actions: [
         { label: 'Try again', primary: true, onClick: () => loadTorrent(item, { start, autoplay }) },
@@ -1002,50 +999,38 @@ async function loadTorrent(item, { start = 0, autoplay = true }) {
   }
 }
 
-function attachSubtitles(subs) {
+/** Subtitle files of the torrent become <track>s (converted to WebVTT here, from the copy on this device). */
+async function attachSubtitles(subs, my) {
   const v = els.video;
   if (!v) return;
   v.querySelectorAll('track').forEach((t) => t.remove());
-  subs.slice(0, 6).forEach((f, i) => {
+  const picked = subs.filter((f) => f.size < 3_000_000).slice(0, 6);
+  for (let i = 0; i < picked.length; i++) {
+    const f = picked[i];
+    let src;
+    try { src = await tapi.subtitleUrl(tCtl?.id, f.index); } catch { continue; }
+    if (my !== tLoad || !tCtl) { URL.revokeObjectURL(src); return; }
+    tCtl.subUrls.push(src);
     const tr = document.createElement('track');
     tr.kind = 'subtitles';
     tr.label = f.name.replace(/\.[^.]+$/, '').slice(-40);
     tr.srclang = (/\b([a-z]{2})\b\.(srt|vtt)$/i.exec(f.name) || [])[1] || 'en';
-    tr.src = tapi.subtitleUrl(tCtl.id, f.index);
+    tr.src = src;
     tr.default = i === 0 && S.settings.subtitles !== false;
     v.append(tr);
-  });
-  emit('torrent:subs', subs);
+  }
+  emit('torrent:subs', picked);
 }
 
-/** Force a playback mode from the UI ('native' | 'remux' | 'transcode'), keeping the position. */
-export function setTorrentMode(mode) {
-  if (!tCtl || !isTorrent(S.current) || !h5) return;
-  const t = S.current.torrent;
-  const at = h5.getCurrentTime();
-  const wasPlaying = S.ui.state !== PAUSED;
-  tCtl.mode = mode;
-  const builder = mode === 'native' ? null : (x) => tapi.compatUrl(t.hash, t.file, x, mode);
-  h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: builder });
-}
-
-/** The browser cannot decode the file as it is: repackage, then (if that is not enough) re-encode on the server. */
+/** The browser cannot decode this file (HEVC, AC3 audio, AVI ...). It stays on the device: offer to save it for a desktop player. */
 function onH5Error(e) {
   if (!tCtl || !isTorrent(S.current)) return;
-  const at = h5.getCurrentTime();
   const t = S.current.torrent;
-  const wasPlaying = S.ui.state !== PAUSED;
-  if (e.data === 'unsupported' && tCtl.mode === 'native') {
-    tCtl.mode = 'remux';
-    toast('Repackaging this video so the browser can play it…', { timeout: 3000 });
-    h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: (x) => tapi.compatUrl(t.hash, t.file, x, 'remux') });
-  } else if (e.data === 'unsupported' && tCtl.mode === 'remux') {
-    tCtl.mode = 'transcode';
-    toast('Converting the video on the server (needs a moment to start)…', { timeout: 4000 });
-    h5.load(tapi.streamUrl(t.hash, t.file), { start: at, autoplay: wasPlaying, duration: S.current.duration || 0, compatBuilder: (x) => tapi.compatUrl(t.hash, t.file, x, 'transcode') });
-  } else if (e.data === 'unsupported') {
-    showOverlay({ icon: 'alert', title: "This format can't be played in the browser", text: 'You can download the file and open it in a desktop player instead.',
-      actions: [{ label: 'Download', primary: true, onClick: () => { window.location.href = tapi.downloadUrl(t.hash, t.file); } }] });
+  if (e.data === 'unsupported') {
+    showOverlay({ icon: 'alert', title: "This browser can't play this file", text: 'Its video or audio format is not supported here. It is on your device, so you can save it and open it in a desktop player such as VLC.',
+      actions: [{ label: 'Save to device', primary: true, onClick: async () => { try { const { saveFile } = await import('./devdl.js'); await saveFile({ hash: t.hash, file: t.file, name: tCtl?.info?.files?.find((f) => f.index === t.file)?.name || 'video', size: t.size, magnet: t.magnet }); clearOverlay(); } catch (err) { toast(err.message || 'Could not save it.'); } } }] });
+  } else {
+    toast('The torrent is slow or has stalled. It keeps trying in the background.', { timeout: 3500 });
   }
 }
 

@@ -1,0 +1,7 @@
+{
+  "name": "couchside-e2e",
+  "private": true,
+  "description": "Only the local WebRTC tracker used by run_torrent_e2e.py / run_v3_e2e.py / run_nav_e2e.py",
+  "type": "module",
+  "dependencies": { "bittorrent-tracker": "^11.0.0" }
+}

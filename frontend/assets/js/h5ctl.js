@@ -1,20 +1,20 @@
 // On-video controls for torrent playback (the HTML5 <video> engine). YouTube's own iframe draws its controls; a plain
 // <video> draws none, so this file adds a proper player UI on top of it: tap to play / pause, double-tap to skip,
-// a seek bar that shows what is buffered AND what the server has downloaded, volume, speed, subtitles (including
+// a seek bar that shows what is buffered AND what this device has downloaded of the torrent, volume, speed, subtitles (including
 // your own .srt / .vtt file), audio track, playback mode, real picture-in-picture, miniplayer and fullscreen.
 // It only calls the same player.js functions the rest of the app uses, so Watch Together stays in sync.
 import { $, h, icon, fmtDuration } from './util.js';
 import { S, on, saveSettings } from './state.js';
 import {
   togglePlay, seekTo, seekBy, setVolume, toggleMute, toggleFullscreen, playNext, playPrev, setRate, availableRates, getYT, isH5,
-  setTorrentMode, getTorrentCtl, togglePip, toggleNativePip, nativePipSupported, PLAYING, BUFFERING, PAUSED, ENDED,
+  togglePip, toggleNativePip, nativePipSupported, PLAYING, BUFFERING, PAUSED, ENDED,
 } from './player.js';
 import { toast } from './toast.js';
 import * as T from './tapi.js';
 
 let root, ui = {}, hideTimer = null, menuOpen = false, scrubbing = false, lastTap = { t: 0, x: 0 };
 let net = { text: '', sub: '' };
-let fileProg = 0;                                            // fraction of the playing file the server has downloaded
+let fileProg = 0;                                            // fraction of the playing file this device has downloaded
 const SVG = (d, size = 24) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size); s.setAttribute('height', size); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); s.classList.add('ic'); s.innerHTML = d; return s; };
 const ICON_BACK10 = '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><text x="8" y="16" font-size="7.5" fill="currentColor" stroke="none" font-weight="700">10</text>';
 const ICON_FWD10 = '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/><text x="8" y="16" font-size="7.5" fill="currentColor" stroke="none" font-weight="700">10</text>';
@@ -272,11 +272,9 @@ function closeMenu() {
   poke();
 }
 function renderMenu(page) {
-  const ctl = getTorrentCtl();
   const tracks = textTracks();
   const showing = tracks.find((t) => t.mode === 'showing');
   const at = audioTracks();
-  const modeName = { native: 'Direct', remux: 'Compatibility', transcode: 'Convert (slow)' };
   let body;
   if (page === 'speed') {
     body = [head('Playback speed', () => renderMenu('main')), ...availableRates().map((r) => row(r === 1 ? 'Normal' : `${r}×`, null, () => { setRate(r); closeMenu(); }, { checked: S.settings.rate === r }))];
@@ -287,10 +285,6 @@ function renderMenu(page) {
       row('Add from a file…', null, () => { ui.file.click(); }, { chevron: false })];
   } else if (page === 'audio') {
     body = [head('Audio track', () => renderMenu('main')), ...at.map((t, i) => row(t.label || t.language || `Track ${i + 1}`, null, () => { at.forEach((x) => { x.enabled = x === t; }); closeMenu(); }, { checked: t.enabled }))];
-  } else if (page === 'mode') {
-    body = [head('Playback mode', () => renderMenu('main')),
-      ...Object.entries(modeName).map(([k, label]) => row(label, null, () => { setTorrentMode(k); closeMenu(); }, { checked: (ctl?.mode || 'native') === k })),
-      h('p', { class: 'h5-hint' }, 'Direct plays the file as it is. Compatibility repackages it on the server (fixes most MKV / AVI / HEVC problems). Convert re-encodes it, which is slow but plays anything.')];
   } else if (page === 'fit') {
     const cur = video()?.style.objectFit || 'contain';
     body = [head('Picture', () => renderMenu('main')), ...[['contain', 'Fit'], ['cover', 'Fill (crop)'], ['fill', 'Stretch']].map(([k, l]) => row(l, null, () => { video().style.objectFit = k; closeMenu(); }, { checked: cur === k }))];
@@ -299,7 +293,6 @@ function renderMenu(page) {
       row('Playback speed', `${S.settings.rate === 1 ? 'Normal' : `${S.settings.rate}×`}`, () => renderMenu('speed'), { chevron: true }),
       row('Subtitles', showing ? (showing.label || 'On') : 'Off', () => renderMenu('subs'), { chevron: true }),
       at.length > 1 && row('Audio track', at.find((t) => t.enabled)?.label || '', () => renderMenu('audio'), { chevron: true }),
-      row('Playback mode', modeName[ctl?.mode || 'native'], () => renderMenu('mode'), { chevron: true }),
       row('Picture', { contain: 'Fit', cover: 'Fill', fill: 'Stretch' }[video()?.style.objectFit || 'contain'], () => renderMenu('fit'), { chevron: true }),
     ].filter(Boolean);
   }

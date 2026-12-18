@@ -1044,3 +1044,45 @@ main#view img, main#view video, main#view svg { max-width: 100%; }
   .bt-search .btn-primary { flex: 1 1 100%; justify-content: center; }
 }
 @media (max-width: 700px) { .row-btns { flex-direction: row; align-items: center; justify-content: flex-start; } .row-btns .btn { height: 36px; } }
+
+/* ------------------------------------------------------------------ lyrics (Music mode) -- */
+.ly-tabs { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 9; display: inline-flex; gap: 2px; padding: 3px;
+  border-radius: 999px; background: rgba(15,15,20,.62); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.14); }
+.ly-tabs[hidden], .ly[hidden] { display: none; }
+.ly-tabs button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: rgba(255,255,255,.82); font: inherit; font-size: 13px; font-weight: 600;
+  padding: 6px 14px; border-radius: 999px; cursor: pointer; transition: background .15s, color .15s; }
+.ly-tabs button:hover { color: #fff; }
+.ly-tabs button.on { background: #fff; color: #111; }
+.ly-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ly { --ly-scale: 1; position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; border-radius: inherit; overflow: hidden; color: #fff;
+  background: radial-gradient(120% 90% at 20% 0%, color-mix(in srgb, var(--accent) 38%, #14141c) 0%, #101018 70%); }
+.ly-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 8px 14px; padding-top: 56px; }
+.ly-song { min-width: 0; font-size: 13px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ly-song b { font-weight: 700; }
+.ly-tools { display: flex; gap: 4px; flex: none; }
+.ly-btn { border: 0; border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12px; font-weight: 600; color: #fff; background: rgba(255,255,255,.12); cursor: pointer; }
+.ly-btn:hover { background: rgba(255,255,255,.22); }
+.ly-body { position: relative; flex: 1; overflow-y: auto; padding: 8px 18px 40vh; scroll-behavior: auto; -webkit-mask-image: linear-gradient(transparent 0, #000 7%, #000 88%, transparent 100%); mask-image: linear-gradient(transparent 0, #000 7%, #000 88%, transparent 100%); outline: none; }
+.ly-lines { max-width: 760px; margin: 0 auto; }
+.ly-line { margin: 0; padding: .28em 0; font-size: calc(clamp(18px, 2.6vw, 30px) * var(--ly-scale)); line-height: 1.28; font-weight: 700; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.ly-lines.synced .ly-line { color: rgba(255,255,255,.38); cursor: pointer; transition: color .25s, transform .25s, opacity .25s; transform-origin: left center; }
+.ly-lines.synced .ly-line:hover { color: rgba(255,255,255,.7); }
+.ly-lines.synced .ly-line.past { color: rgba(255,255,255,.5); }
+.ly-lines.synced .ly-line.on { color: #fff; transform: scale(1.04); }
+.ly-line.gap { opacity: .35; cursor: default !important; }
+.ly-lines.plain .ly-line { font-size: calc(clamp(15px, 2vw, 21px) * var(--ly-scale)); font-weight: 600; color: rgba(255,255,255,.9); padding: .12em 0; }
+.ly-note, .ly-credit { font-size: 12px; opacity: .6; margin: 6px 0 12px; }
+.ly-credit { margin-top: 28px; }
+.ly-msg { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 60%; text-align: center; padding: 24px; opacity: .92; }
+.ly-msg p { margin: 0; }
+.ly-msg .spinner { width: 22px; height: 22px; border-width: 3px; border-color: rgba(255,255,255,.25); border-top-color: #fff; }
+.ly-status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: 999px; background: rgba(0,0,0,.6); font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .2s; }
+.ly-status.on { opacity: 1; }
+#playerShell[data-mode="mini"] .ly, #playerShell[data-mode="mini"] .ly-tabs, #playerShell[data-mode="hidden"] .ly-tabs { display: none; }
+@media (max-width: 1000px) {
+  .player-slot.lyrics-tall { aspect-ratio: auto; height: min(62vh, 520px); }
+  .ly-head { padding-top: 52px; }
+  .ly-body { padding: 6px 14px 30vh; }
+}
+@media (prefers-reduced-motion: reduce) { .ly-lines.synced .ly-line { transition: none; transform: none !important; } }

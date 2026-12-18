@@ -158,6 +158,7 @@ def result(source, name, info_hash=None, magnet=None, torrent_url=None, detail=N
         "id": f"{source}:{uid}", "source": source, "name": name, "hash": info_hash, "magnet": magnet,
         "torrent_url": torrent_url, "detail": detail, "size": int(size or 0), "size_text": fmt_size(size) if size else "",
         "seeders": int(seeders or 0), "leechers": int(leechers or 0), "date": date, "category": category,
+        "web_ready": source == "archive",     # archive.org torrents carry HTTP web seeds, the one thing a browser can always reach
     }
 
 

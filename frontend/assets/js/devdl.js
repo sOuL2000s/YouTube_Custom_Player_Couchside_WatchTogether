@@ -1,18 +1,18 @@
-// "Save to my device": a small download manager that works like a desktop torrent client's "save as".
-//
-// The torrent itself is fetched by the server (a browser cannot join the BitTorrent swarm). Getting the finished
-// bytes from the server to YOUR device is what this file does, and it does it in the best way the browser allows:
+// "Save to my device": exports a torrent's files from this device's own copy to a place you choose, like a desktop
+// client's "save as". The torrent itself is downloaded by this browser (btclient.js); nothing comes from a server.
 //
 //   * Chrome / Edge / Opera on a computer: you pick where to save (a file, or a whole folder), the bytes are streamed
-//     straight to that place with live progress, speed and time left, pause / resume, and automatic retry (after a
-//     network drop it carries on from the last byte, it never starts over).
-//   * Every other browser (phones, Firefox, Safari): the browser's own download manager takes over (the server
-//     supports Range requests, so those resume too). A whole folder is delivered as one .zip.
+//     straight to that place with live progress, speed and time left, pause / resume and automatic retry.
+//   * Every other browser (phones, Firefox, Safari): the browser's own download manager takes over, fed by the
+//     service worker from the pieces on this device. A whole folder is delivered as one streamed .zip.
+//   * If you chose a folder for torrents (Transfers -> Storage), the files are already written there as they arrive:
+//     "Save" then just makes sure they are downloaded completely.
 //
 // Finished and started downloads are remembered (History tab on the Transfers page).
 import { store, uid } from './util.js';
 import { emit } from './state.js';
 import * as T from './tapi.js';
+import * as BT from './btclient.js';
 
 export const supportsPicker = () => typeof window.showSaveFilePicker === 'function' && window.isSecureContext;
 export const supportsFolderPicker = () => typeof window.showDirectoryPicker === 'function' && window.isSecureContext;
@@ -50,12 +50,21 @@ function makeJob({ hash, file, name, size, magnet, via }) {
 }
 
 // ----------------------------------------------------------------- one file --
+/** True when the torrent already writes straight into the folder the person chose: there is nothing to export. */
+const inChosenFolder = (hash) => !!BT.snapshot(hash)?.folder;
+
 /** Save one torrent file. Must be called from a click (the browser asks where to save). */
 export async function saveFile({ hash, file, name, size, magnet }) {
-  // keep it on the server so it is not cleaned up, and start fetching all of it
-  T.want(hash, file, true).catch(() => {});
+  T.want(hash, file, true).catch(() => {});                   // fetch all of it, at full speed, and keep it (not awaited: the save dialog needs the click)
+  if (inChosenFolder(hash)) {
+    const job = makeJob({ hash, file, name, size, magnet, via: 'folder' });
+    job.state = 'done'; job.done = job.size;
+    remember(job, 'done');
+    changed();
+    return null;
+  }
   if (!supportsPicker()) {
-    anchorDownload(T.downloadUrl(hash, file), name);
+    anchorDownload(await T.downloadUrl(hash, file), name);
     const job = makeJob({ hash, file, name, size, magnet, via: 'browser' });
     job.state = 'browser';
     remember(job, 'browser');
@@ -68,7 +77,7 @@ export async function saveFile({ hash, file, name, size, magnet }) {
     handle = await window.showSaveFilePicker({ suggestedName: name, ...(ext ? { types: [{ description: `${ext.toUpperCase()} file`, accept: { 'application/octet-stream': [`.${ext}`] } }] } : {}) });
   } catch (err) {
     if (err?.name === 'AbortError') return null;       // the person closed the dialog
-    anchorDownload(T.downloadUrl(hash, file), name);   // anything odd: let the browser do it
+    anchorDownload(await T.downloadUrl(hash, file), name);   // anything odd: let the browser do it
     return null;
   }
   const job = makeJob({ hash, file, name: handle.name || name, size, magnet, via: 'picker' });
@@ -83,8 +92,15 @@ export async function saveFile({ hash, file, name, size, magnet }) {
 export async function saveMany({ hash, files, name, magnet }) {
   T.wantAll(hash, files.map((f) => f.index), true).catch(() => {});
   const total = files.reduce((a, f) => a + (f.size || 0), 0);
+  if (inChosenFolder(hash)) {
+    const job = makeJob({ hash, file: -1, name: name || 'torrent', size: total, magnet, via: 'folder' });
+    job.state = 'done'; job.done = total;
+    remember(job, 'done');
+    changed();
+    return [];
+  }
   if (!supportsFolderPicker()) {
-    anchorDownload(T.zipUrl(hash, files.length === 0 ? [] : files.map((f) => f.index)), `${name || 'torrent'}.zip`);
+    anchorDownload(await T.zipUrl(hash, files.length === 0 ? [] : files.map((f) => f.index), name || 'torrent'), `${name || 'torrent'}.zip`);
     const job = makeJob({ hash, file: -1, name: `${name || 'torrent'}.zip`, size: total, magnet, via: 'browser' });
     job.state = 'browser';
     remember(job, 'browser');
@@ -92,7 +108,7 @@ export async function saveMany({ hash, files, name, magnet }) {
     return [job];
   }
   let dir;
-  try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (err) { if (err?.name === 'AbortError') return null; anchorDownload(T.zipUrl(hash, files.map((f) => f.index)), `${name || 'torrent'}.zip`); return null; }
+  try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (err) { if (err?.name === 'AbortError') return null; anchorDownload(await T.zipUrl(hash, files.map((f) => f.index), name || 'torrent'), `${name || 'torrent'}.zip`); return null; }
   const made = [];
   for (const f of files) {
     const parts = String(f.path || f.name).split(/[\\/]+/).filter(Boolean);
@@ -148,25 +164,13 @@ async function run(job) {
     for (;;) {
       if (job.canceled) throw new DOMException('cancel', 'AbortError');
       if (job.state === 'paused') { await new Promise((r) => { job.gate = r; }); job.gate = null; continue; }
-      const ctl = new AbortController();
-      job.ctl = ctl;
+      let reader = null;
+      job.ctl = { abort: () => { try { reader?.cancel(); } catch { /* already closed */ } } };
       try {
-        job.state = pos ? 'downloading' : 'starting';
-        changed();
-        const res = await T.fetchFile(job.hash, job.file, { from: pos, signal: ctl.signal });
-        if (res.status === 404) {                                    // the server forgot it (restart / clean-up): add it again from the magnet
-          await T.add({ magnet: job.magnet, keep: true }); await T.want(job.hash, job.file, true);
-          throw new Error('The server is fetching this torrent again…');
-        }
-        if (!res.ok && res.status !== 206) {
-          let msg = `The server answered ${res.status}.`;
-          try { msg = (await res.json()).error || msg; } catch { /* not json */ }
-          throw new Error(msg);
-        }
-        if (pos > 0 && res.status === 200) { await writable.truncate(0); pos = 0; }       // the server ignored Range: begin again
-        if (!job.size) job.size = pos + (+res.headers.get('Content-Length') || 0);
         job.state = 'downloading';
-        const reader = res.body.getReader();
+        changed();
+        const stream = await T.fileStream(job.hash, job.file, { from: pos });      // this device's own copy; waits for pieces still arriving
+        reader = stream.getReader();
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -182,13 +186,15 @@ async function run(job) {
             changed();
           }
         }
+        if (job.canceled) throw new DOMException('cancel', 'AbortError');
+        if (job.state === 'paused') continue;                        // we stopped the reader ourselves
         if (!job.size || pos >= job.size) break;                    // complete
-        throw new Error('The connection ended early.');
+        throw new Error('The torrent stopped early.');
       } catch (err) {
         if (job.canceled) throw new DOMException('cancel', 'AbortError');
-        if (job.state === 'paused') continue;                       // we aborted the fetch ourselves
+        if (job.state === 'paused') continue;
         attempt++;
-        if (attempt > 80) throw err;
+        if (attempt > 40) throw err;
         job.state = 'retrying';
         job.error = err.message || 'Connection lost';
         job.speed = 0;

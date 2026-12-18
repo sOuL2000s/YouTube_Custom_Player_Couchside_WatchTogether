@@ -60,6 +60,11 @@ export function submit(raw) {
   if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
   if (S.ui.mode === 'music') { input.blur(); goMusic(text); return; }
   const parsed = parseInput(text);
+  if (parsed.type === 'video') {                  // a pasted video link is shown as a result: pick what to do (play, queue, ...) without disturbing what is playing
+    input.blur();
+    navigate(href(routes.results(text)));
+    return;
+  }
   if (parsed.type !== 'search') {
     const to = routeForParsed(parsed, { autoplay: true });
     if (to) { input.blur(); navigate(href(to)); return; }

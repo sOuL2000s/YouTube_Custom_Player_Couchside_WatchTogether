@@ -19,7 +19,8 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - **Music mode (YouTube Music)**: search songs, albums, artists and playlists, open an artist and **shuffle everything they have made**, start a radio, save artists, and get a "Made for you" feed built from what you play. Songs play in the same player, queue, miniplayer and Watch Together rooms as videos. See "Music mode" below
 - **For you feed**: a home tab that learns from what you play, save, queue and search, says why each video is there, and lets you say "Not interested" or "Don't recommend this channel". It stays on your device; see "The For you feed" below
 - **Close button on the miniplayer** works like YouTube's: it stops the video or song, clears the player and the queue, and offers Undo (inside a room it only stops it for *you*, with a Rejoin button)
-- **Torrent mode**: search torrent sites, open magnet links / `.torrent` files, stream or download, watch alone or together
+- **Torrent mode**: search torrent sites, open magnet links / `.torrent` files, then download, store and play them **on your own device** (the server stores nothing), alone or together
+- **Lyrics in Music mode**: a **Song | Lyrics** switch on every song; time-synced lyrics that highlight and scroll with the music, tap a line to jump there
 - **Phone friendly**: bottom-sheet panels (tap outside, swipe down, X or Escape to close), no sideways scrolling
 - **Watch Together**: create or join a room and watch the same video in sync — play, pause, seek, speed, video changes, a shared queue, chat, host controls (lock/unlock, hand over host); the queue shows who added each video. No accounts, no limits on rooms or people
 - **Voice, camera and screen sharing** in every room (peer-to-peer WebRTC), with speaking indicators, device pickers and a full-size view of anybody's shared screen
@@ -106,54 +107,41 @@ Saving YouTube videos / songs to your device was removed: YouTube blocks datacen
 - **Songs and videos never silently restart.** A watchdog notices when YouTube's player starts over by itself (after minimising, restoring, switching tabs or apps) and puts it back where it was; deliberate seeks are never undone. Songs are remembered too.
 - **Resume everywhere.** Every video and torrent has its own saved position, kept in the browser. It is written every few seconds while playing, on pause, after a seek, and when the tab is hidden or closed, so a reload, a crash or a phone killing the tab no longer restarts a video. Opening something again continues from where you stopped (a toast offers "Start over"); finished videos start from the beginning.
 - **Progress bars** on thumbnails show how much you have watched. The torrent **Library** (sidebar) has *Continue*, *History*, *Saved* and *Saved to device* tabs.
-- **Torrents survive server restarts.** The server keeps its list (`.couchside-state.json`) and each torrent's metadata (`.meta/`) next to the downloads and picks up where it left off.
+- **Torrents survive reloads and restarts.** Each torrent's list, progress and files are kept by your browser (or in the folder you chose), so a reload, a closed tab or a server restart changes nothing: the torrent is still there, complete, and plays offline.
 - **Backup & restore** (sidebar footer) saves history, saved items, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
 
-## Torrent downloads to your own device
+## Torrents on your own device
 
-Like uTorrent / qBittorrent, but through the browser. In a torrent's file list tick the files you want and choose **Save to device…**:
+Torrents run **inside your browser** (WebTorrent). The server never downloads, stores or streams a torrent: it only searches the index sites and, for a `.torrent` link, relays that one small file (a few KB, forgotten at once). Everything else - fetching pieces from other people, progress, speed, peers, the file list, storage, playback - is read from the client on your device.
 
-- Chrome / Edge / Android Chrome: pick a file or a folder once and the download streams straight to disk, with pause, resume (HTTP Range), automatic retry and a "do not close this tab" warning.
-- Other browsers (Safari / iOS / Firefox): the files go through the browser's own download manager; **As .zip** bundles several files into one streamed archive (`GET /api/torrent/zip`).
-- *Keep on server* keeps the torrent on the server for later; *Pause / Resume transfer* controls the server-side download (`POST /api/torrent/pause`, `/api/torrent/wantall`).
+- **Where it is stored.** By default in your browser's private storage (OPFS). On Chrome / Edge / Android Chrome you can instead **choose a folder** (*Transfers → Storage*): the files are then written there as they arrive, with the torrent's own folder structure, so any app can open them. *Protect from clean-up* asks the browser not to evict them.
+- **Play** streams from the device: a service worker (`frontend/sw.js`, `/__bt/…` URLs) asks the page for exactly the bytes the `<video>` requests, so seeking works while it downloads and a finished torrent plays offline, with the original seeder long gone.
+- **Download & keep** fetches everything and keeps it until you remove it. Torrents you only *watched* are cleaned up after a few days, or sooner when storage gets tight. **Save to device…** copies files to a place you pick (streamed with pause/resume and retry); **As .zip** builds one archive on the device.
+- **Transfers** shows each torrent's state, percentage, speed, peers and size, with *Pause / Resume / Remove*, plus the storage panel.
+- **Watch together** needs nothing special: everybody opens the same magnet and the members trade pieces with each other over WebRTC.
+- Subtitles (`.srt`/`.vtt` in the torrent, or your own file). Formats the browser cannot decode (some HEVC/AC3 files) offer **Save to device** instead; there is no server-side converting any more, because the server has no copy of the file.
 
-Torrent playback has full on-video controls: play/pause, double-tap to skip, seek bar with buffered and downloaded ranges, volume, speed, subtitles (including your own .srt / .vtt), audio track, playback mode, picture-in-picture, miniplayer and fullscreen.
+**What a browser can and cannot reach.** A web page can only talk to peers that speak **WebRTC** and to HTTP *web seeds*. It cannot open TCP/UDP connections or use the DHT, so it will not meet the ordinary desktop-client swarm of a typical torrent. Torrents that have WebRTC peers (anything seeded from a browser, WebTorrent Desktop, or a client with WebRTC trackers) and ones that carry web seeds (Internet Archive's do: they show a *Browser-friendly* badge) work well; many classic torrents show *No peers yet*. That is a browser rule, not something this app can change. Default WebRTC trackers are public ones; set `WEBTORRENT_TRACKERS` to use your own.
 
-## Torrent mode (stream or download, alone or together)
-Switch the **YouTube / Torrents** toggle in the header. Torrent mode lets you:
-- **Search torrent sites** (The Pirate Bay via its JSON API, YTS, Nyaa, 1337x, Internet Archive). Results from every source are merged; sources that are down or blocked are skipped and shown as such.
-- **Open a magnet link, a `.torrent` file or a `.torrent` URL** (paste or drop it on *Open magnet / file*), see the files inside, and choose **Play** (live streaming while it downloads, sequential pieces, seeking works) or **Download** (a normal file from the server).
-- **Watch together**: a torrent is just another item in a room — same sync, queue, chat, calls and miniplayer as YouTube videos. Everybody streams from the server, not from each other.
-- Subtitles (`.srt`/`.vtt` found in the torrent), a *compatibility mode* (server re-muxes/transcodes with ffmpeg for formats browsers cannot play, e.g. HEVC/AC3), and a **Transfers** page.
+You are responsible for what you download; only open content you have the right to use.
 
-Nothing to set up: `pip install -r backend/requirements.txt` installs `libtorrent` and a bundled `ffmpeg` (`imageio-ffmpeg`), and `render.yaml` already pins a Python version those wheels support. If your platform has no libtorrent wheel,
-torrent search still works and the app says what is missing. (Manual equivalent: `pip install libtorrent` and, for compatibility mode, `ffmpeg`). Without libtorrent the rest of the site works and torrent mode explains what is missing. Torrents are downloaded **to the server**, so use a host with disk and bandwidth (Render's free tier has an ephemeral disk and is not suited to big files). You are responsible for what you download; only open content you have the right to use.
-
-| Variable | Purpose |
+| Variable (server) | Purpose |
 |---|---|
-| `TORRENT_ENGINE=off` | Disable torrent mode entirely |
-| `TORRENT_DIR` | Where data is stored (default: a temp folder) |
-| `TORRENT_MAX_ACTIVE` | Torrents running at once |
-| `TORRENT_MAX_GB` | Total disk budget; oldest idle torrents are evicted |
-| `TORRENT_IDLE_HOURS` | Remove torrents nobody has touched for this long |
-| `TORRENT_DOWN_KBPS` / `TORRENT_UP_KBPS` | Rate limits (0 = unlimited) |
-| `TORRENT_KEY` | If set, torrent API calls need this key (use on public hosts) |
+| `TORRENT_KEY` | If set, the torrent search / relay API needs this key (use on public hosts) |
 | `TORRENT_MIRRORS` | Override site mirrors, e.g. `1337x=https://a.example,https://b.example;tpb=https://apibay.org` |
+| `WEBTORRENT_TRACKERS` | Comma separated `wss://` trackers handed to every browser (default: a public WebRTC list) |
+| `STUN_URLS` | STUN servers the browser uses to find WebRTC routes (shared with calls, see "TURN relay") |
 
-## Torrent mode on Windows: "No matching distribution found for libtorrent"
+The old server-side engine settings (`TORRENT_DIR`, `TORRENT_MAX_GB`, `TORRENT_ENGINE`, ...) and `libtorrent` / ffmpeg are gone.
 
-`libtorrent` ships ready-made wheels only for Python 3.9 - 3.13. On Python 3.14 pip finds none, so install a supported Python next to it (3.13 is best) and build the venv with it:
+## Lyrics (Music mode)
 
-```bat
-py -0p                                  :: lists the Pythons you have
-py -3.13 -m venv venv                   :: (install Python 3.13 from python.org first if it is missing)
-venv\Scripts\activate
-python -m pip install -U pip
-pip install -r backend/requirements.txt
-python backend/server.py                :: should now say "torrent engine: libtorrent ..."
-```
+Every song's page has a **Song | Lyrics** switch (also the lyrics button in the bar, or `y`). Lyrics replace the video area; the song keeps playing.
 
-Delete any old `venv` folder first (a venv is tied to the Python that created it). Without libtorrent everything else still works.
+- **Finding the right song.** `backend/lyrics.py` cleans the YouTube title (drops "(Official Video)", "[4K]", "feat. ...", "| Movie"), reads "Artist - Title" titles, and makes up to four (artist, title) guesses. It asks **LRCLIB** (free, no key) with an exact signature that includes the duration, then a search, and **scores every candidate** on title similarity, artist similarity and length (rapidfuzz, with a built-in fallback). Anything below the threshold is rejected - wrong lyrics are worse than none. If LRCLIB has nothing good, the **`syncedlyrics`** library's provider chain is tried.
+- **Synced display.** Timestamped (LRC) lyrics highlight the current line, scroll with it, and a tap on a line seeks the song there. A *-0.5s / +0.5s* nudge fixes lyrics that are slightly off, *A- / A+* changes the text size. Unsynced lyrics are shown as text; instrumentals and misses say so.
+- Results are cached on the server (memory) and in your browser (so a song you opened once shows its lyrics instantly). On phones the player area grows taller while lyrics are open.
+- `GET /api/music/lyrics?title=&artist=&album=&duration=` returns `{found, synced, lines:[{t,text}], plain:[…], instrumental, source, score}`. `LRCLIB_URL` points it at another LRCLIB instance.
 
 ## Run locally
 ```bash
@@ -224,11 +212,11 @@ After a redeploy, open `/api/room/ice` on your backend: it should list a `turn:`
 ## API
 `/api/ping` `/api/health` `/api/search` `/api/suggest` `/api/video` `/api/playlist` `/api/channel` `/api/related` `/api/comments` `/api/resolve` `/api/oembed`
 
-Music: `GET /api/music/status` `search` `home` `new` `artist` `songs` `album` `playlist` `radio`; `POST /api/music/foryou` (music taste summary). For you: `POST /api/foryou` with `{profile, limit}` (the taste summary; returns ranked videos with a `reason` each).
+Music: `GET /api/music/status` `search` `home` `new` `artist` `songs` `album` `playlist` `radio` `lyrics`; `POST /api/music/foryou` (music taste summary). For you: `POST /api/foryou` with `{profile, limit}` (the taste summary; returns ranked videos with a `reason` each).
 
 Home: `GET /api/home?topic=…` (warm shelves). `GET /api/feed?channels=UC…` (public channel RSS, merged newest first).
 
-Torrents: `/api/torrent/status` `search` `resolve` `add` `info` `want` `list` `remove`, and `stream` / `download` / `subtitle` / `compat` for the files.
+Torrents (search and relay only; the torrents themselves run in the browser): `GET /api/torrent/status` `search` `resolve` `metafile?url=`.
 
 Watch Together: `GET /api/room/info` `GET /api/room/time` `GET /api/room/ice` `GET /api/room/stream` (SSE) and `POST /api/room/create` `/join` `/event` `/leave`.
 Room events (`POST /api/room/event`): `play` `pause` `seek` `rate` `load` `ended`, queue operations, `chat` `rename` `host` `lock` and, for calls and the board, `media` (who has mic / camera / screen on), `rtc` (offer / answer / ICE relayed to one member), `react` and `draw` (`begin` `pts` `end` `add` `remove` `clear` `cursor`).
@@ -238,7 +226,8 @@ Room events (`POST /api/room/event`): `play` `pause` `seek` `rate` `load` `ended
 python -I -m unittest discover -s backend/tests      # backend (uses a fake yt-dlp, no network)
 python backend/tests/dev_mock_server.py 8765          # run the real server against fake data
 python e2e/run_e2e.py                                 # browser end-to-end suite (Playwright + Chrome, stubbed YouTube API)
-python e2e/run_torrent_e2e.py                         # torrent mode (needs libtorrent + ffmpeg; uses a local test swarm and a fake search index)
+python e2e/run_torrent_e2e.py                         # in-browser torrents (needs ffmpeg, node and `cd e2e && npm i bittorrent-tracker`; a browser page seeds, a local WebRTC tracker connects)
+python e2e/run_lyrics_e2e.py                          # lyrics: Song | Lyrics switch, synced highlight, click-to-seek, phone layout (stubbed lyrics API)
 python e2e/run_music_e2e.py                           # Music mode (mocked YouTube Music): search, artist Shuffle all, albums, rooms, fallbacks
 python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, the music "Made for you" feed
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
@@ -254,6 +243,8 @@ The name appears in `frontend/index.html` (title, meta tags, header logo), `fron
 - YouTube Music's web endpoints are unofficial and were reachable only through stand-ins during development; if search or artist pages ever stop working the app falls back to plain YouTube.
 - Calls need a TURN relay to be reliable on strict NATs / corporate firewalls (see above); the app retries, restarts ICE and adapts bitrate on bad links, but no software can relay media without one.
 - Torrent-site scraping depends on those sites being reachable from your server and on their markup; use `TORRENT_MIRRORS` when one is blocked.
+- In-browser torrents only reach WebRTC peers and web seeds (see "Torrents on your own device"); many torrents listed by the index sites have none.
+- Lyrics come from LRCLIB and the `syncedlyrics` providers; coverage varies by language and song, and a few tracks will have none. The server needs outbound access to lrclib.net.
 - Calls are a peer-to-peer mesh (see above): great for friends, not for webinars. For a very large audience, only a few people should turn on cameras or share a screen.
 - Rooms, chat and the whiteboard live in server memory: a restart is survived while someone stays connected, but a room with nobody in it is gone.
 - The embedded YouTube player cannot be captured or shared as a stream (YouTube forbids it); everybody plays the video themselves, in sync, which is also what keeps quality high.

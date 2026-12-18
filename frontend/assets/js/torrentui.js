@@ -1,11 +1,12 @@
 // Torrent mode: find a torrent on public indexes, open a magnet link or .torrent file, then play it right away
-// (streamed while it downloads), save it, or watch it together with friends.
+// (streamed while it downloads), save it, or watch it together with friends. The torrent runs on THIS device
+// (btclient.js): the server only searches the index sites.
 //
 // Routes (all under #/torrents):
 //   /                      search start page
 //   /search/<query>        results from every index at once
 //   /open[?magnet=...]     open a magnet link, a .torrent URL or a .torrent file
-//   /transfers             everything this server is handling, and what is being saved to this device
+//   /transfers             everything on this device (running torrents, storage) and what is being saved to a place you chose
 //   /library               continue watching, history, saved and downloaded torrents
 //   /t/<hash>              the files of one torrent: play / save each
 //   /watch/<hash>/<file>   the player page
@@ -14,12 +15,13 @@ import { S, on, emit, isTorrent, getProgress, resumePoint, watchedFraction, clea
 import { navigate } from './router.js';
 import { href, routes } from './parse.js';
 import { toast } from './toast.js';
-import { playItem, enqueue, togglePip, setRate, availableRates, setTorrentMode, getTorrentCtl } from './player.js';
+import { playItem, enqueue, togglePip, setRate, availableRates, getTorrentCtl } from './player.js';
 import { openRoomDialog, roomActive } from './roomui.js';
 import { chip, emptyState, skeletonRows, errorBox, videoRow } from './ui.js';
 import { paintPipButtons } from './mini.js';
 import * as T from './tapi.js';
 import * as D from './devdl.js';
+import * as BT from './btclient.js';
 import { fmtDuration } from './util.js';
 
 const view = () => $('#view');
@@ -43,18 +45,18 @@ export function renderTorrents({ segs, params }) {
 }
 
 // --------------------------------------------------------------- shared bits --
-/** Say plainly what this server can do (the engine needs libtorrent; transcoding needs ffmpeg). */
+/** Say plainly what this browser can do (torrents run on this device, so it is the browser that matters). */
 function engineNotice() {
   const box = h('div');
-  T.status().then((st) => {
-    if (!st.available) {
-      box.append(h('div', { class: 'bt-notice warn' }, icon('alert', 16), ' This server has no torrent engine installed (python package ',
-        h('code', null, 'libtorrent'), '). Search and magnet links work, but playing and downloading need it. See the README.'));
-    } else if (!st.ffmpeg) {
-      box.append(h('div', { class: 'bt-notice' }, 'ffmpeg is not installed on this server: MP4/WebM files play directly, MKV/AVI and similar formats may not.'));
-    }
-    if (st.needs_key && !T.hasKey()) box.prepend(keyBox());
-  }).catch(() => { /* the status is a nicety */ });
+  const cap = BT.capabilities();
+  if (!cap.webrtc) {
+    box.append(h('div', { class: 'bt-notice warn' }, icon('alert', 16), ' This browser has no WebRTC, which torrents in the browser need. Search still works; try Chrome, Edge, Firefox or Safari.'));
+  } else if (!cap.secure) {
+    box.append(h('div', { class: 'bt-notice warn' }, icon('alert', 16), ' Torrents need a secure page (https://, or http://localhost) so the browser can store and stream them.'));
+  } else if (!cap.persistent) {
+    box.append(h('div', { class: 'bt-notice' }, 'This browser cannot keep torrent data on disk, so a torrent only lives in memory while this tab is open. Chrome, Edge and Firefox can keep it.'));
+  }
+  T.status().then((st) => { if (st.needs_key && !T.hasKey()) box.prepend(keyBox()); }).catch(() => { /* the status is a nicety */ });
   return box;
 }
 
@@ -65,7 +67,7 @@ function keyBox() {
 }
 
 const legal = () => h('p', { class: 'bt-legal' },
-  'Torrents are fetched by the server this site runs on and streamed to you. Only open content you have the right to use; you are responsible for what you download.');
+  'Torrents are downloaded by your own device, not by a server, and they connect to other people who share them (browsers only meet peers that use WebRTC, plus web seeds). Only open content you have the right to use; you are responsible for what you download.');
 
 function searchForm(q = '', all = false) {
   const input = h('input', { type: 'text', value: q, placeholder: 'Search torrents, or paste a magnet link / .torrent URL', 'aria-label': 'Search torrents', autocomplete: 'off', spellcheck: 'false' });
@@ -110,13 +112,15 @@ function renderStart() {
     if (dead) return;
     sources.replaceChildren(h('span', { class: 'muted' }, 'Searching: '), ...(st.sources || []).map((s) => h('span', { class: 'src-pill' }, s.label)));
   }).catch(() => {});
-  T.list().then((r) => {
-    if (dead || !r.items?.length) return;
-    mine.replaceChildren(h('h2', { class: 'section-title' }, 'On this server'), ...r.items.slice(0, 4).map(transferRow));
-  }).catch(() => {});
+  const paintMine = () => {
+    const items = BT.list().slice(0, 4);
+    mine.replaceChildren(...(items.length ? [h('h2', { class: 'section-title' }, 'On this device'), ...items.map(transferRow)] : []));
+  };
+  paintMine();
+  const offMine = on('torrent:changed', paintMine);
   mount(h('div', { class: 'bt' },
     h('div', { class: 'bt-hero' }, h('h1', null, 'Torrents'),
-      h('p', { class: 'muted' }, 'Search public torrent sites, then play while it downloads, save it, or watch it together with friends.'),
+      h('p', { class: 'muted' }, 'Search public torrent sites, then play while it downloads to your device, save it, or watch it together with friends.'),
       sf.form, sf.allLabel, sources,
       h('div', { class: 'bt-actions', style: 'justify-content:flex-start' },
         h('a', { class: 'btn', href: href(routes.torrents('open')) }, icon('link', 18), 'Open magnet link or .torrent file'),
@@ -128,7 +132,7 @@ function renderStart() {
       h('div', { class: 'chips' }, recents.map((q) => chip(q, { onClick: () => submitTorrentQuery(q) })))),
     mine, legal()));
   sf.input.focus();
-  return () => { dead = true; };
+  return () => { dead = true; offMine && offMine(); };
 }
 
 // -------------------------------------------------------------------- search --
@@ -182,15 +186,20 @@ function renderSearch(q, params) {
   return () => { dead = true; ctl.abort(); };
 }
 
-/** Turn a search result into a torrent on the server (resolving detail pages and .torrent URLs as needed). */
+/** Turn a search result into a torrent on this device. A .torrent file gives the file list at once; a magnet link has to
+ *  ask peers for it, which takes longer (and needs a WebRTC peer to answer). */
 async function addResult(r, { keep = false } = {}) {
   let magnet = r.magnet;
   if (!magnet && r.detail && !r.torrent_url) {
     const res = await T.resolve(r.source, r.detail);
     magnet = res.magnet;
   }
-  const out = await T.add(magnet ? { magnet, keep } : { url: r.torrent_url, keep });
-  return { id: out.id, magnet };
+  let out;
+  if (r.torrent_url) {
+    try { out = await T.add({ url: r.torrent_url, keep }); } catch (err) { if (!magnet) throw err; }
+  }
+  if (!out) out = await T.add({ magnet, keep });
+  return { id: out.id, magnet: magnet || `magnet:?xt=urn:btih:${out.id}` };
 }
 
 function bestFile(inf) {
@@ -231,11 +240,12 @@ function resultRow(r) {
       h('div', { class: 'bt-meta' },
         h('span', { class: 'bt-seed', title: 'Seeders' }, `▲ ${r.seeders}`), h('span', { class: 'bt-leech', title: 'Leechers' }, `▼ ${r.leechers}`),
         r.size_text && h('span', null, r.size_text), r.date && h('span', null, dateText(r.date)),
-        h('span', null, r.source), r.category && h('span', null, r.category))),
+        h('span', null, r.source), r.category && h('span', null, r.category),
+        r.web_ready && h('span', { class: 'src-pill ok', title: 'Shared with web seeds, so a browser can download it even without WebRTC peers' }, h('i'), 'Browser-friendly'))),
     h('div', { class: 'bt-actions' },
       mk('Play', 'play', async () => { const a = await addResult(r); await playNow(a.id, a.magnet); }, 'btn btn-primary'),
       mk('Files', 'film', async () => { const a = await addResult(r); go('t', a.id); }),
-      mk('Download', 'download', async () => { const a = await addResult(r, { keep: true }); toast('Pick what to save to your device.', { timeout: 3500 }); go('t', a.id); }),
+      mk('Download', 'download', async () => { const a = await addResult(r, { keep: true }); toast('Pick what to keep on your device.', { timeout: 3500 }); go('t', a.id); }),
       mk('Together', 'users', async () => { const a = await addResult(r); await playNow(a.id, a.magnet, { together: true }); }),
       r.magnet && h('button', { class: 'btn', title: 'Copy magnet link', 'aria-label': 'Copy magnet link', onClick: () => copyText(r.magnet).then(() => toast('Magnet link copied')) }, icon('copy', 16))));
 }
@@ -293,24 +303,36 @@ function renderOpen(params) {
 }
 
 // ---------------------------------------------------------------- transfers --
-const STATE_LABEL = { metadata: 'Finding peers', ready: 'Ready', queued: 'Queued', checking: 'Checking', downloading: 'Downloading', finished: 'Finished', seeding: 'Complete', paused: 'Paused', error: 'Error', too_big: 'Too big', allocating: 'Preparing' };
+const STATE_LABEL = { metadata: 'Finding peers', ready: 'Ready', queued: 'Queued', checking: 'Checking', downloading: 'Downloading', finished: 'On this device', seeding: 'Complete', paused: 'Paused', stopped: 'Not running', error: 'Error' };
 const JOB_LABEL = { queued: 'Waiting', starting: 'Starting…', downloading: 'Saving', retrying: 'Reconnecting…', paused: 'Paused', done: 'Saved', error: 'Failed', canceled: 'Canceled', browser: 'Sent to your browser' };
 
+const NO_PEERS_HINT = 'No peers yet. Browsers only meet peers that use WebRTC (and web seeds); many torrents have none.';
+
+/** One torrent on this device: everything shown comes from the client running here. */
 function transferRow(t) {
   const pct = Math.round((t.progress || 0) * 100);
-  const live = ['downloading', 'metadata', 'checking', 'queued'].includes(t.state);
+  const resumable = t.paused || (!t.running && t.state !== 'finished');
+  const remove = async () => {
+    if (!confirm(`Remove "${t.name || 'this torrent'}" and delete its files from this device?\n\nCopies you saved elsewhere are not affected.`)) return;
+    let deleteData = true;
+    if (t.folder) deleteData = confirm('Also delete the downloaded files from your torrent folder?\n\nOK = delete them, Cancel = remove it from this list only.');
+    try { await T.remove(t.id, { deleteData }); toast('Removed'); } catch (err) { toast(err.message); }
+  };
   return h('div', { class: 'bt-transfer' },
     h('div', { class: 'bt-transfer-head' },
       h('div', { class: 'bt-name' }, t.name || t.id),
       h('div', { class: 'bt-actions' },
         h('a', { class: 'btn', href: href(routes.torrents('t', t.id)) }, icon('film', 16), 'Files / save'),
-        (live || t.paused) && h('button', { class: 'btn', onClick: async () => { try { await T.pause(t.id, !t.paused); emit('torrent:changed'); } catch (err) { toast(err.message); } } }, t.paused ? 'Resume' : 'Pause'),
-        h('button', { class: 'btn', onClick: async () => { if (!confirm('Stop this torrent and delete its files from the server?\n\nCopies you already saved to your device are not affected.')) return; try { await T.remove(t.id); toast('Removed'); emit('torrent:changed'); } catch (err) { toast(err.message); } } }, icon('trash', 16), 'Remove'))),
+        (t.running && !t.paused && t.state !== 'finished' || resumable) && h('button', { class: 'btn', onClick: async () => { try { await T.pause(t.id, !resumable); } catch (err) { toast(err.message); } } }, resumable ? 'Resume' : 'Pause'),
+        h('button', { class: 'btn', onClick: remove }, icon('trash', 16), 'Remove'))),
     h('div', { class: 'bt-bar' }, h('i', { style: `width:${pct}%` })),
     h('div', { class: 'bt-stat' },
-      h('span', null, h('b', null, t.paused ? 'Paused' : STATE_LABEL[t.state] || t.state), t.error ? ` · ${t.error}` : ''), h('span', null, `${pct}%`),
+      h('span', null, h('b', null, STATE_LABEL[t.state] || t.state), t.error ? ` · ${t.error}` : ''), h('span', null, `${pct}%`),
       t.total_size ? h('span', null, `${T.fmtBytes(t.done)} of ${T.fmtBytes(t.total_size)}`) : null,
-      h('span', null, `↓ ${T.fmtRate(t.down)}`), h('span', null, `↑ ${T.fmtRate(t.up)}`), h('span', null, `${t.peers} peers`), t.keep ? h('span', null, 'kept on server') : null));
+      t.running ? h('span', null, `↓ ${T.fmtRate(t.down)}`) : null, t.running ? h('span', null, `↑ ${T.fmtRate(t.up)}`) : null,
+      t.running ? h('span', null, `${t.peers} peer${t.peers === 1 ? '' : 's'}`) : null,
+      h('span', null, t.keep ? 'kept' : 'cache'), t.folder ? h('span', null, 'in your folder') : null),
+    t.no_peers && !t.paused && t.state !== 'finished' ? h('div', { class: 'bt-hint' }, NO_PEERS_HINT) : null);
 }
 
 /** A download that is being saved to THIS device (File System Access path): live progress with pause / resume / cancel. */
@@ -340,6 +362,33 @@ function deviceHistoryRow(r) {
     r.hash && r.file >= 0 && h('a', { class: 'btn', href: href(routes.torrents('t', r.hash)) }, 'Open'));
 }
 
+const fmtPct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : '');
+
+/** Where torrents are stored on this device, how much room is used, and the choice of a folder of your own. */
+function storagePanel() {
+  const box = h('div', { class: 'bt-storage' });
+  let dead = false;
+  const paint = async () => {
+    const info = await BT.storageInfo();
+    if (dead) return;
+    const cap = info.cap;
+    const where = info.folder ? `the folder "${info.folder}"` : cap.persistent ? 'this browser\'s private storage' : 'memory (lost when the tab closes)';
+    box.replaceChildren(
+      h('div', { class: 'bt-storage-line' }, icon('download', 16), h('span', null, h('b', null, 'Stored in: '), where)),
+      info.quota ? h('div', { class: 'bt-storage-line muted' }, `${T.fmtBytes(info.usage)} used of ${T.fmtBytes(info.quota)} available to this site (${fmtPct(info.usage, info.quota) || '0%'})`) : null,
+      h('div', { class: 'bt-actions', style: 'justify-content:flex-start' },
+        cap.folder && h('button', { class: 'btn', onClick: async () => { try { const n = await BT.chooseFolder(); toast(`New torrents are saved in "${n}".`); } catch (err) { if (err?.name !== 'AbortError') toast(err.message || 'Could not use that folder.'); } } }, icon('film', 16), info.folder ? 'Change folder…' : 'Choose a folder…'),
+        info.folder && h('button', { class: 'btn', onClick: async () => { await BT.useBrowserStorage(); toast('New torrents use the browser\'s storage.'); } }, 'Use browser storage'),
+        !info.persisted && h('button', { class: 'btn', title: 'Ask the browser not to clear your torrents when the disk gets full', onClick: async () => { toast((await BT.persistStorage()) ? 'Your torrents are protected from automatic clean-up.' : 'The browser declined. Installing the app or bookmarking the site often helps.', { timeout: 4500 }); paint(); } }, 'Protect from clean-up')),
+      h('p', { class: 'muted small' }, info.folder
+        ? 'Files are written into that folder as they arrive, with the torrent\'s own folder structure, so you can open them in any app. Torrents that were already on this device stay where they are.'
+        : 'Torrents you only watch are cleaned up automatically after a few days, or sooner when space runs low. Ones you choose to download are kept until you remove them.'));
+  };
+  paint();
+  const offs = [on('torrent:storage', paint), on('torrent:changed', () => { clearTimeout(paint.t); paint.t = setTimeout(paint, 1500); })];
+  return { node: box, stop: () => { dead = true; offs.forEach((o) => o && o()); } };
+}
+
 function renderTransfers() {
   const box = h('div', { class: 'bt-table' });
   const devBox = h('div', { class: 'bt-table' });
@@ -347,30 +396,29 @@ function renderTransfers() {
   let dead = false, timer = null;
   const paintDev = () => {
     const jobs = D.listJobs();
-    devBox.replaceChildren(...(jobs.length ? jobs.map(jobRow) : [h('p', { class: 'muted small' }, 'Nothing is being saved to this device right now. Open a torrent\'s files and choose "Save to device".')]));
+    devBox.replaceChildren(...(jobs.length ? jobs.map(jobRow) : [h('p', { class: 'muted small' }, 'Nothing is being exported right now. Open a torrent\'s files and choose "Save to device" to copy files to a place you pick.')]));
     const hist = D.deviceHistory();
     histBox.replaceChildren(...(hist.length ? hist.slice(0, 30).map(deviceHistoryRow) : [h('p', { class: 'muted small' }, 'Finished downloads show up here.')]));
   };
-  const load = async () => {
-    try {
-      const r = await T.list();
-      if (dead) return;
-      box.replaceChildren(...(r.items.length ? r.items.map(transferRow) : [emptyState('download', 'Nothing on the server', 'Torrents you play or download show up here while the server has them.')]));
-    } catch (err) { if (!dead && !box.children.length) box.replaceChildren(errorBox(err, { retry: load })); }
-    if (!dead) timer = setTimeout(load, 2500);
+  const load = () => {
+    const items = BT.list();
+    box.replaceChildren(...(items.length ? items.map(transferRow) : [emptyState('download', 'Nothing on this device', 'Torrents you play or download show up here, with live progress, speed and peers.')]));
+    if (!dead) timer = setTimeout(load, 1000);
   };
+  const storage = storagePanel();
   mount(h('div', { class: 'bt' }, h('div', { class: 'page-head' }, h('h1', null, 'Transfers'),
       h('a', { class: 'btn', href: href(routes.torrents('library')) }, icon('history', 16), 'Library')), engineNotice(),
-    h('h2', { class: 'section-title' }, 'Saving to this device'), devBox,
-    h('h2', { class: 'section-title' }, 'On the server (downloading from peers)'), box,
-    h('p', { class: 'bt-legal' }, 'The server downloads torrents from other people; "Save to device" then copies the finished file to you. Torrents you only watched are cleaned up automatically after a while; ones you chose to download are kept.'),
-    h('h2', { class: 'section-title' }, 'Downloaded to this device'),
+    h('h2', { class: 'section-title' }, 'Storage'), storage.node,
+    h('h2', { class: 'section-title' }, 'On this device'), box,
+    h('p', { class: 'bt-legal' }, 'Everything here is downloaded and kept by this browser on this device. Nothing is stored on a server.'),
+    h('h2', { class: 'section-title' }, 'Copying to a place you chose'), devBox,
+    h('h2', { class: 'section-title' }, 'Saved from torrents'),
     h('div', { class: 'row-actions' }, h('button', { class: 'link-btn', onClick: () => { D.clearDeviceHistory(); paintDev(); } }, 'Clear list')), histBox));
   paintDev();
   load();
   const off = on('torrent:changed', () => { clearTimeout(timer); load(); });
   const off2 = on('devdl', paintDev);
-  return () => { dead = true; clearTimeout(timer); off && off(); off2 && off2(); };
+  return () => { dead = true; clearTimeout(timer); off && off(); off2 && off2(); storage.stop(); };
 }
 
 // ------------------------------------------------------------------- library --
@@ -401,7 +449,7 @@ function renderLibrary(params) {
   mount(h('div', { class: 'bt' }, h('div', { class: 'page-head' }, h('h1', null, 'Library'),
     h('div', { class: 'bt-actions' }, h('button', { class: 'btn', onClick: () => { if (confirm('Clear your torrent watch history and positions?')) { torrents(S.history).forEach((i) => { removeHistory(i.id); clearProgress(i.id); }); paint(); } } }, icon('trash', 16), 'Clear history'),
       h('a', { class: 'btn', href: href(routes.torrents('transfers')) }, icon('download', 16), 'Transfers'))),
-    h('p', { class: 'muted' }, 'Where you stopped is remembered for every torrent, even after the server has cleaned its copy up: playing it again re-fetches it and carries on from the same second.'),
+    h('p', { class: 'muted' }, 'Where you stopped is remembered for every torrent, even after its files were cleaned up from this device: playing it again fetches it once more and carries on from the same second.'),
     tabs, body));
   paint();
   const offs = [on('history', paint), on('progress', paint), on('saved', paint), on('devdl', () => { if (tab === 'downloads') paint(); })];
@@ -444,13 +492,13 @@ function renderDetails(hash, params = {}) {
       toast(D.supportsPicker() ? 'Saving to your device. Progress is on the Transfers page.' : 'Your browser is downloading it. Check its downloads list.', { action: { label: 'Transfers', onClick: () => go('transfers') } });
     } catch (err) { toast(err.message || 'Could not start the download.'); }
   };
-  const saveZip = () => {
+  const saveZip = async () => {
     if (!last) return;
     const idx = [...picked];
     T.wantAll(hash, idx, true).catch(() => {});
-    const a = h('a', { href: T.zipUrl(hash, idx.length === last.files.length ? [] : idx), download: `${last.name || 'torrent'}.zip` });
+    const a = h('a', { href: await T.zipUrl(hash, idx.length === last.files.length ? [] : idx, last.name || 'torrent'), download: `${last.name || 'torrent'}.zip` });
     document.body.append(a); a.click(); setTimeout(() => a.remove(), 1500);
-    toast('Your browser is downloading the .zip. It follows the server\'s download, so it can start before the torrent is finished.', { timeout: 6000 });
+    toast('Your browser is saving the .zip as the torrent downloads, so it can start before the torrent is finished.', { timeout: 6000 });
   };
 
   const paintBar = (inf) => {
@@ -463,7 +511,7 @@ function renderDetails(hash, params = {}) {
       h('span', { class: 'h5-spacer' }),
       h('button', { class: 'btn btn-primary', disabled: !sel.length, onClick: saveSelected }, icon('download', 16), D.supportsPicker() ? `Save ${sel.length > 1 ? 'selected' : 'file'} to device…` : `Download ${sel.length > 1 ? 'selected' : 'file'}`),
       sel.length > 1 && h('button', { class: 'btn', onClick: saveZip, title: 'One .zip file with everything ticked' }, 'As .zip'),
-      h('button', { class: 'btn', disabled: !sel.length, title: 'Download on the server only (keeps it there), save to your device later', onClick: async () => { try { await T.wantAll(hash, [...picked], true); toast('Downloading on the server. You can save it to your device any time.'); } catch (err) { toast(err.message); } } }, 'Keep on server'));
+      h('button', { class: 'btn', disabled: !sel.length, title: 'Download these files and keep them on this device (no save dialog)', onClick: async () => { try { await T.wantAll(hash, [...picked], true); toast('Downloading to this device. It carries on in the background and you can export it any time.'); } catch (err) { toast(err.message); } } }, 'Download & keep'));
   };
 
   const paint = (inf) => {
@@ -474,6 +522,7 @@ function renderDetails(hash, params = {}) {
       h('div', { class: 'bt-bar' }, h('i', { style: `width:${pct}%` })),
       h('div', { class: 'bt-stat' }, h('span', null, h('b', null, inf.paused ? 'Paused' : STATE_LABEL[inf.state] || inf.state)), h('span', null, `${pct}%`),
         h('span', null, `↓ ${T.fmtRate(inf.down)}`), h('span', null, `${inf.peers} peers`), inf.total_size ? h('span', null, T.fmtBytes(inf.total_size)) : null),
+      inf.no_peers && !inf.has_metadata ? h('div', { class: 'bt-hint' }, NO_PEERS_HINT) : null,
       h('div', { class: 'bt-actions', style: 'justify-content:flex-start' },
         h('button', { class: 'btn btn-primary', disabled: !inf.has_metadata, onClick: () => { const f = bestFile(inf); if (f) { playItem(T.itemFor(inf, f.index, { magnet: magnetOf(inf) }), { force: true }); go('watch', hash, f.index); } } }, icon('play', 16), 'Play'),
         h('button', { class: 'btn', onClick: async () => { try { await T.pause(hash, !inf.paused); } catch (err) { toast(err.message); } } }, inf.paused ? 'Resume transfer' : 'Pause transfer'),
@@ -495,7 +544,7 @@ function renderDetails(hash, params = {}) {
         h('div', { class: 'bt-file-main' },
           h('div', { class: 'fname', title: f.path }, icon(fileKindIcon(f), 16), ' ', f.path),
           h('div', { class: 'bt-bar' }, h('i', { style: `width:${Math.round(f.progress * 100)}%` })),
-          h('div', { class: 'muted small' }, `${T.fmtBytes(f.size)} · `, h('span', { class: 'pct' }, `${Math.round(f.progress * 100)}%`), ' on the server', at > 0 ? ` · you stopped at ${fmtDuration(at)}` : '')),
+          h('div', { class: 'muted small' }, `${T.fmtBytes(f.size)} · `, h('span', { class: 'pct' }, `${Math.round(f.progress * 100)}%`), ' on this device', at > 0 ? ` · you stopped at ${fmtDuration(at)}` : '')),
         h('div', { class: 'bt-actions' },
           itm && h('button', { class: 'btn btn-primary', onClick: () => { playItem(itm, { force: true }); go('watch', hash, f.index); } }, icon('play', 16), at > 0 ? 'Continue' : 'Play'),
           itm && h('button', { class: 'btn', title: 'Add to queue', 'aria-label': 'Add to queue', onClick: () => enqueue(itm) }, icon('queueAdd', 16)),
@@ -508,13 +557,14 @@ function renderDetails(hash, params = {}) {
       const inf = await T.info(hash);
       if (dead) return;
       paint(inf);
+      if (inf.state === 'stopped' && !inf.paused) T.add({ magnet: magnetOf(inf) }).catch(() => {});      // known from before, not running in this tab yet
     } catch (err) {
       if (dead) return;
-      if (err.code === 'no_torrent' || err.status === 404) {                        // the server forgot it (restart / cleanup): add it again from its hash
+      if (err.code === 'no_torrent' || err.status === 404) {                        // not on this device (a shared link, or it was cleaned up): open it from its hash
         try { await T.add({ magnet: `magnet:?xt=urn:btih:${hash}` }); } catch (e2) { head.replaceChildren(errorBox(e2)); return; }
       }
     }
-    if (!dead) timer = setTimeout(poll, 1500);
+    if (!dead) timer = setTimeout(poll, 1000);
   };
   poll();
   return () => { dead = true; clearTimeout(timer); };
@@ -556,8 +606,6 @@ function renderWatch(hash, file) {
     if (next < tracks.length) { tracks[next].mode = 'showing'; subsBtn.lastChild.textContent = tracks[next].label || `Track ${next + 1}`; }
     else subsBtn.lastChild.textContent = 'Subtitles off';
   }
-  const modeSel = h('select', { 'aria-label': 'Playback mode', onChange: (e) => setTorrentMode(e.target.value) },
-    h('option', { value: 'native' }, 'Direct'), h('option', { value: 'remux' }, 'Compatibility'), h('option', { value: 'transcode' }, 'Convert (slow)'));
   const speed = h('label', { class: 'select inline' }, 'Speed ', h('select', { onChange: (e) => setRate(+e.target.value) },
     availableRates().map((r) => h('option', { value: r, selected: r === S.settings.rate }, r === 1 ? 'Normal' : `${r}×`))));
 
@@ -576,7 +624,7 @@ function renderWatch(hash, file) {
       h('a', { class: 'btn', href: href(routes.torrents('t', hash)) }, icon('film', 18), 'All files'));
     const pip = h('button', { class: 'btn', 'data-pip-toggle': '', onClick: () => togglePip() }, icon('mini', 18), h('span', { class: 'pip-label' }, 'Miniplayer'));
     info.replaceChildren(title, h('div', { class: 'muted' }, c?.channel || ''), stats, status, actions,
-      h('div', { class: 'watch-tools' }, speed, h('label', { class: 'select inline' }, 'Mode ', modeSel), subsBtn, pip));
+      h('div', { class: 'watch-tools' }, speed, subsBtn, pip));
     queueMicrotask(paintPipButtons);
   };
   const paintStats = (i) => {
@@ -609,8 +657,6 @@ function renderWatch(hash, file) {
     title.textContent = c.title || 'Torrent';
   }));
   offs.push(on('pip', paintPipButtons));
-  const mode = getTorrentCtl()?.mode;
-  if (mode) modeSel.value = mode;
   return () => { dead = true; offs.forEach((o) => o && o()); };
 }
 

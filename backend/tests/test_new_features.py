@@ -361,86 +361,81 @@ class TorrentSearchTests(unittest.TestCase):
             ts.search("a")
 
 
-class TorrentApiHelpersTests(unittest.TestCase):
-    def test_range_parsing(self):
-        p = torrent_api.parse_range
-        self.assertEqual(p("bytes=0-99", 1000), (0, 99))
-        self.assertEqual(p("bytes=500-", 1000), (500, 999))
-        self.assertEqual(p("bytes=-100", 1000), (900, 999))
-        self.assertEqual(p("bytes=5000-", 1000), "bad")
-        self.assertIsNone(p("", 1000))
-        self.assertIsNone(p("garbage", 1000))
-        self.assertEqual(p("bytes=0-99999", 1000), (0, 999))
+class TorrentApiTests(unittest.TestCase):
+    """Torrents run in the browser: the server only searches, hands out trackers and relays small .torrent files."""
 
-    def test_srt_to_vtt(self):
-        out = torrent_api.srt_to_vtt("1\r\n00:00:01,500 --> 00:00:02,000\r\nHi\r\n")
-        self.assertTrue(out.startswith("WEBVTT"))
-        self.assertIn("00:00:01.500 --> 00:00:02.000", out)
+    TORRENT = b"d8:announce3:x:y4:infod6:lengthi3e4:name1:a12:piece lengthi16384e6:pieces20:" + b"0" * 20 + b"ee"
 
     def test_status_route(self):
         r = server.ROUTES["/api/torrent/status"]({})
-        self.assertIn("available", r)
         self.assertEqual({s["source"] for s in r["sources"]}, {"tpb", "yts", "nyaa", "1337x", "archive"})
+        self.assertTrue(r["trackers"] and all(t.startswith("wss://") for t in r["trackers"]))
+        self.assertIs(r["server_storage"], False)
+        self.assertTrue(all(u.startswith("stun") for u in r["stun"]))
+
+    def test_no_server_side_engine_left(self):
+        for path in ("/api/torrent/add", "/api/torrent/stream", "/api/torrent/upload", "/api/torrent/compat"):
+            self.assertNotIn(path, server.ROUTES)
+            self.assertNotIn(path, server.POST_ROUTES)
+        self.assertFalse(hasattr(torrent_api, "ENGINE"))
+
+    def test_custom_trackers(self):
+        os.environ["WEBTORRENT_TRACKERS"] = "wss://a.example, https://nope.example ,wss://b.example"
+        try:
+            self.assertEqual(torrent_api.trackers(), ["wss://a.example", "wss://b.example"])
+        finally:
+            del os.environ["WEBTORRENT_TRACKERS"]
 
     def test_ssrf_guard(self):
-        import torrent_engine as te
         for bad in ("http://127.0.0.1/a.torrent", "http://localhost/x", "file:///etc/passwd", "ftp://x/y", "http://169.254.169.254/"):
-            with self.assertRaises(te.EngineError):
-                te.safe_public_url(bad)
+            with self.assertRaises(torrent_api.TorrentApiError):
+                torrent_api.safe_public_url(bad)
 
+    def test_torrent_sniffing(self):
+        self.assertTrue(torrent_api.looks_like_torrent(self.TORRENT))
+        self.assertFalse(torrent_api.looks_like_torrent(b"<html>nope</html>"))
+        self.assertFalse(torrent_api.looks_like_torrent(b""))
 
-@unittest.skipUnless(__import__("torrent_engine").AVAILABLE, "libtorrent is not installed")
-class TorrentEngineTests(unittest.TestCase):
-    """A real swarm of two on localhost: a seeder session and our engine streaming from it."""
+    def test_metafile_follows_redirects_and_rechecks_every_hop(self):
+        import urllib.error
+        seen = []
 
-    def test_stream_range_and_selective_download(self):
-        import tempfile
-        import libtorrent as lt
-        import torrent_engine as te
-        work = tempfile.mkdtemp()
-        seed_dir = os.path.join(work, "pack")
-        os.makedirs(seed_dir)
-        data = os.urandom(3 * 1024 * 1024 + 77)
-        open(os.path.join(seed_dir, "movie.mp4"), "wb").write(data)
-        open(os.path.join(seed_dir, "extra.bin"), "wb").write(os.urandom(500_000))
-        open(os.path.join(seed_dir, "movie.srt"), "wb").write(b"1\n00:00:01,000 --> 00:00:02,000\nHello\n")
-        fs = lt.file_storage()
-        lt.add_files(fs, seed_dir)
-        ct = lt.create_torrent(fs, piece_size=65536)
-        lt.set_piece_hashes(ct, work)
-        blob = lt.bencode(ct.generate())
-        ti = lt.torrent_info(lt.bdecode(blob))
-        seeder = lt.session({"listen_interfaces": "127.0.0.1:46999", "enable_dht": False, "enable_lsd": False,
-                             "enable_upnp": False, "enable_natpmp": False})
-        params = lt.add_torrent_params()
-        params.ti = ti
-        params.save_path = work
-        seeder.add_torrent(params)
-        eng = te.TorrentEngine(save_dir=os.path.join(work, "dl"))
-        ih = eng.add(magnet=f"magnet:?xt=urn:btih:{ti.info_hashes().v1}")
-        self.assertEqual(ih, str(ti.info_hashes().v1))
-        entry = eng.get(ih)
-        info = None
-        for _ in range(80):
-            entry.handle.connect_peer(("127.0.0.1", 46999))
-            info = eng.info(ih)
-            if info["has_metadata"]:
-                break
-            time.sleep(0.25)
-        self.assertTrue(info["has_metadata"])
-        self.assertEqual(info["state"], "ready")                      # nothing downloads until a file is chosen
-        self.assertEqual({f["name"] for f in info["files"]}, {"movie.mp4", "extra.bin", "movie.srt"})
-        idx = next(f["index"] for f in info["files"] if f["name"] == "movie.mp4")
-        out = bytearray()
-        eng.serve(ih, idx, 1_000_000, 1_200_000, out.extend)         # a seek: bytes from the middle first
-        self.assertEqual(bytes(out), data[1_000_000:1_200_001])
-        out = bytearray()
-        eng.serve(ih, idx, 0, len(data) - 1, out.extend)
-        self.assertEqual(bytes(out), data)
-        after = eng.info(ih)
-        other = next(f for f in after["files"] if f["name"] == "extra.bin")
-        self.assertEqual(other["progress"], 0.0)                       # the file nobody asked for was never fetched
-        self.assertTrue(eng.remove(ih))
+        class Opener:
+            def __init__(self):
+                self.n = 0
+
+            def open(self, req, timeout=0):
+                self.n += 1
+                seen.append(req.full_url)
+                if self.n == 1:
+                    raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "/real.torrent"}, None)
+                import io
+                return io.BytesIO(TorrentApiTests.TORRENT)
+
+        blob = torrent_api.fetch_metafile("http://site.example/a", opener=Opener(), resolver=lambda u: u)
+        self.assertEqual(blob, self.TORRENT)
+        self.assertEqual(seen, ["http://site.example/a", "http://site.example/real.torrent"])
+        hops = []
+        class Hop(Opener):
+            pass
+        torrent_api.fetch_metafile("http://site.example/a", opener=Hop(), resolver=lambda u: hops.append(u) or u)
+        self.assertEqual(len(hops), 2)                           # the guard ran on the redirect target as well
+
+    def test_metafile_rejects_non_torrents(self):
+        import io
+
+        class Html:
+            def open(self, req, timeout=0):
+                return io.BytesIO(b"<html>captcha</html>")
+
+        with self.assertRaises(torrent_api.TorrentApiError) as cm:
+            torrent_api.fetch_metafile("http://site.example/a", opener=Html(), resolver=lambda u: u)
+        self.assertEqual(cm.exception.code, "bad_torrent")
+
+    def test_archive_results_flagged_web_ready(self):
+        r = ts.result("archive", "x", torrent_url="https://archive.org/download/x/x_archive.torrent", ref="x")
+        self.assertTrue(r["web_ready"])
+        self.assertFalse(ts.result("tpb", "x", info_hash="a" * 40)["web_ready"])
 
 
 if __name__ == "__main__":

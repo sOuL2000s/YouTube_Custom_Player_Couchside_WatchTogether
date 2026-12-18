@@ -5,7 +5,7 @@ menu items), reloads the route, clicks it and records: JavaScript errors, and wh
 text, player state, open panels, toasts, storage). Clicks that change nothing are reported as DEAD (some are legitimately
 inert, e.g. 'Play' on an already-playing video, so the list is reviewed rather than asserted empty; the ALLOW list holds the reviewed ones).
 
-    python e2e/run_nav_e2e.py --server-python /path/to/python/with/libtorrent [--mobile] [--only substring]
+    python e2e/run_nav_e2e.py [--mobile] [--only substring]
 """
 import argparse, json, os, socket, subprocess, sys, tempfile, time
 
@@ -14,25 +14,16 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 STUB = open(os.path.join(HERE, "yt_stub.js"), encoding="utf-8").read()
 ap = argparse.ArgumentParser()
-ap.add_argument("--server-python", default=sys.executable)
 ap.add_argument("--chrome", default=None)
 ap.add_argument("--mobile", action="store_true")
 ap.add_argument("--only", default="")
 ap.add_argument("--max", type=int, default=45, help="max distinct elements per route")
 args = ap.parse_args()
 
-s = socket.socket(); s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]; s.close()
-BASE = f"http://localhost:{PORT}"
-hash_file = os.path.join(tempfile.mkdtemp(), "hash")
-server = subprocess.Popen([args.server_python, os.path.join(HERE, "torrent_dev_server.py"), str(PORT), hash_file],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-for _ in range(150):
-    try:
-        socket.create_connection(("127.0.0.1", PORT), 0.2).close()
-        if os.path.exists(hash_file) and open(hash_file).read(): break
-    except OSError: pass
-    time.sleep(0.2)
-IH = open(hash_file).read().strip()
+from torrent_rig import Rig, FLAGS
+rig = Rig()
+BASE = rig.base
+IH = "0" * 40          # replaced by the seeded torrent below
 
 ROUTES = [
     ("yt", "#/"), ("yt", "#/results?q=lofi"), ("yt", "#/watch?v=vid00000102"), ("yt", "#/playlist?list=PLtest0000000000000000000000000001"),
@@ -80,7 +71,9 @@ def run():
     problems, dead, clicked = [], [], 0
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=args.chrome or ("/usr/bin/google-chrome" if os.path.exists("/usr/bin/google-chrome") else None),
-                                    headless=True, args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
+                                    headless=True, args=FLAGS)
+        IH = rig.seed(browser)
+        ROUTES[:] = [(m, r.replace("0" * 40, IH)) for m, r in ROUTES]
         ctx = browser.new_context(viewport=viewport, **(dict(is_mobile=True, has_touch=True, device_scale_factor=2) if args.mobile else {}),
                                   permissions=["clipboard-read", "clipboard-write"])
         def route(r):
@@ -145,5 +138,5 @@ def run():
 try:
     rc = run()
 finally:
-    server.terminate()
+    rig.stop()
 sys.exit(1 if rc else 0)

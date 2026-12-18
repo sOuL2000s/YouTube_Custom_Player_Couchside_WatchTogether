@@ -291,6 +291,7 @@ const ICONS = {
   crown: [F, '<path d="M3 7l4.5 4L12 4l4.5 7L21 7l-2 11H5L3 7zM5 20h14v2H5z"/>'],
   lock: [S, '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'],
   unlock: [S, '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>'],
+  lyrics: [S, '<path d="M4 6h16M4 11h10M4 16h13M4 21h7"/>'],
   mic: [S, '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/>'],
   micOff: [S, '<path d="M2 2l20 20"/><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.8"/><path d="M5 11a7 7 0 0 0 11.5 5.3M19 11a7 7 0 0 1-.6 2.8M12 18v4M8 22h8"/>'],
   video: [S, '<rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3z"/>'],

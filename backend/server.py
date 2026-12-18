@@ -23,9 +23,9 @@ A small, dependency-light API (only ``yt-dlp``) that powers the frontend:
     POST /api/foryou                 personalised feed from a taste summary (see recommend.py)
     GET /api/room/ice                STUN/TURN servers for voice, video and screen sharing (WebRTC)
 
-    Torrent mode (see torrent_api.py / torrent_search.py / torrent_engine.py):
-    GET /api/torrent/search | resolve | info | list | status | stream | download | zip | subtitle | compat
-    POST /api/torrent/add | upload | want | wantall | pause | remove
+    Torrent mode (see torrent_api.py / torrent_search.py; the torrents themselves run in the browser, nothing is stored here):
+    GET /api/torrent/search | resolve | status | metafile
+    GET /api/music/lyrics?title=&artist=&album=&duration=   synced lyrics (backend/lyrics.py)
 
     Watch Together (see rooms.py - rooms, chat, shared queue and a synced playback clock):
     POST /api/room/create | join | event | leave      JSON bodies
@@ -47,7 +47,8 @@ YT_DEBUG             set to 1 to log every request
 MUSIC_REGION         two-letter country for YouTube Music results (default US, e.g. IN)
 .env                 optional file with KEY=value lines (see backend/envfile.py); real environment variables win
 STUN_URLS, TURN_URLS, TURN_SECRET | TURN_USERNAME + TURN_CREDENTIAL   see backend/ice.py (voice/video relay)
-TORRENT_*            torrent engine: TORRENT_DIR, TORRENT_KEY, TORRENT_MAX_ACTIVE, TORRENT_MAX_GB, TORRENT_ENGINE=off ...
+TORRENT_KEY          optional shared key for the torrent search/relay endpoints (torrents themselves run in the browser)
+WEBTORRENT_TRACKERS  comma separated wss:// trackers for in-browser torrents (default: a public WebRTC list)
 TORRENT_MIRRORS      extra mirror sites, e.g. "1337x=https://my.mirror;tpb=https://apibay.example"
 """
 
@@ -72,13 +73,13 @@ envfile.load()                         # optional .env next to the project (real
 
 import feed as feed_mod
 import ice as ice_mod
+import lyrics as lyrics_mod
 import ytmusic
 import recommend as recommend_mod
 import innertube
 import rooms as rooms_mod
 import ytdl_env
 import torrent_api
-import torrent_engine
 import torrent_search
 from rooms import RoomError
 
@@ -738,7 +739,7 @@ def int_param(params, name, default, lo, hi):
 def api_ping(_p):
     return {"status": "ok", "message": "server is active", "ytdlp": ytdlp_version(),
             "cookies": bool(COOKIE_FILE), "proxy": bool(PROXY), "watch_together": True,
-            "torrents": torrent_engine.AVAILABLE, "music": True, **ROOMS.stats()}
+            "torrents": True, "music": True, **ROOMS.stats()}
 
 
 def api_search(p):
@@ -1596,6 +1597,17 @@ def api_music_search(p):
     return {"query": q, "items": items, "next": None, "top": None, "degraded": True}
 
 
+def api_music_lyrics(p):
+    """Lyrics (time-synced when available) for a song: ?title=&artist=&album=&duration= (seconds)."""
+    title = (p.get("title") or "").strip()
+    if not title:
+        raise ApiError(400, "bad_request", "A song title is needed.")
+    try:
+        return lyrics_mod.find(title, p.get("artist") or "", p.get("album") or "", p.get("duration"))
+    except lyrics_mod.LyricsError as exc:
+        raise ApiError(400, "bad_request", str(exc)) from exc
+
+
 def api_music_home(_p):
     try:
         return MUSIC_CACHE.get(("home",), lambda: ytmusic.home(MUSIC_REGION))
@@ -1831,7 +1843,7 @@ def api_foryou(body):
 
 ROUTES = {
     "/api/room/ice": api_room_ice,
-    "/api/music/status": api_music_status, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
+    "/api/music/status": api_music_status, "/api/music/lyrics": api_music_lyrics, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
     "/api/music/new": _music(api_music_new), "/api/music/artist": api_music_artist, "/api/music/songs": api_music_artist_songs,
     "/api/music/album": api_music_album, "/api/music/playlist": api_music_playlist, "/api/music/radio": api_music_radio,
     "/api/home": api_home, "/api/feed": api_feed,
@@ -1918,10 +1930,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path.rstrip("/") == "/api/room/stream":
             self._room_stream(parts)
-        elif parts.path.rstrip("/") in torrent_api.STREAM_GET:
+        elif parts.path.rstrip("/") in torrent_api.RAW_GET:
             params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
             try:
-                torrent_api.handle_stream(self, parts.path.rstrip("/"), params)
+                torrent_api.handle_raw(self, parts.path.rstrip("/"), params)
+            except torrent_api.TorrentApiError as exc:
+                self._json(exc.payload(), exc.status)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
         elif parts.path.startswith("/api/"):
@@ -1931,8 +1945,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
-        if parts.path.rstrip("/") == "/api/torrent/upload":
-            return self._torrent_upload(parts)
         handler = POST_ROUTES.get(parts.path.rstrip("/"))
         if handler is None:
             self._json({"error": "Unknown endpoint", "code": "not_found"}, 404)
@@ -1946,24 +1958,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         except Exception as exc:
             print(f"[error] POST {parts.path}: {type(exc).__name__}: {exc}")
-            self._json({"error": "Internal server error", "code": "internal"}, 500)
-
-    def _torrent_upload(self, parts):
-        """A .torrent file chosen by the person, sent as raw bytes (no JSON, no base64)."""
-        params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
-        try:
-            torrent_api.check_key(params, self.headers)
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > torrent_engine.MAX_TORRENT_FILE:
-                raise torrent_api.TorrentApiError(413, "bad_size", "That .torrent file is empty or too large.")
-            blob = self.rfile.read(length)
-            self._json(torrent_api.add_uploaded(blob, keep=params.get("keep") == "1"))
-        except torrent_api.TorrentApiError as exc:
-            self._json(exc.payload(), exc.status)
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception as exc:
-            print(f"[error] torrent upload: {type(exc).__name__}: {exc}")
             self._json({"error": "Internal server error", "code": "internal"}, 500)
 
     def _read_json(self):
@@ -2096,8 +2090,7 @@ def main():
         threading.Thread(target=warm_home_loop, daemon=True).start()
     server = ThreadedServer(("", PORT), Handler)
     print(f"Couchside running at http://localhost:{PORT}")
-    print(f"  torrent engine: {'ready' if torrent_engine.AVAILABLE else 'not installed (pip install libtorrent) - search still works'}; "
-          f"ffmpeg (compatibility mode): {torrent_engine.find_ffmpeg() or 'missing (pip install imageio-ffmpeg)'}")
+    print("  torrents: run in each visitor's browser (nothing is stored on this server); the server only searches and relays .torrent files")
     print(f"  YouTube PO tokens: {ytdl_env.pot_status()}" + ("" if ytdl_env.pot_status() != "off" else " (run build.sh, or set YT_PO_TOKEN)"))
     print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; search details may be limited)'}")
     print(f"  yt-dlp: {ytdlp_version() or 'NOT INSTALLED (pip install -U yt-dlp)'}"

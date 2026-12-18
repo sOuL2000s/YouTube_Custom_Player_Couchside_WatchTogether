@@ -8,9 +8,7 @@
 // States follow YouTube's numbering: -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued.
 
 export function createH5(video, { onState = () => {}, onRate = () => {}, onError = () => {} } = {}) {
-  let src = null;             // current media URL (without the compat start offset)
-  let offset = 0;             // seconds the stream starts at (compat mode restarts the stream when seeking)
-  let compat = null;          // { url(t) } when ffmpeg is producing fragmented MP4
+  let src = null;             // current media URL
   let knownDuration = 0;
   let state = -1;
   let wantPlay = false;
@@ -31,7 +29,7 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
   video.addEventListener('ratechange', () => onRate({ data: video.playbackRate }));
   video.addEventListener('error', () => {
     const code = video.error?.code || 0;
-    // MEDIA_ERR_SRC_NOT_SUPPORTED / DECODE: the container or codec is not playable here -> let the UI offer compatibility mode
+    // MEDIA_ERR_SRC_NOT_SUPPORTED / DECODE: the container or codec is not playable here -> the UI offers to save the file for a desktop player
     onError({ data: code === 4 || code === 3 ? 'unsupported' : 'network', code });
   });
   // a stalled download (no seeders yet) must look like buffering, never like a dead player
@@ -41,21 +39,18 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
   const api = {
     isH5: true,
     video,
-    get compat() { return !!compat; },
 
-    /** url: the media URL; opts: { start, autoplay, duration, compatBuilder } */
-    load(url, { start = 0, autoplay = true, duration = 0, compatBuilder = null } = {}) {
+    /** url: the media URL; opts: { start, autoplay, duration } */
+    load(url, { start = 0, autoplay = true, duration = 0 } = {}) {
       src = url;
-      compat = compatBuilder ? { url: compatBuilder } : null;
       knownDuration = duration || 0;
-      offset = compat ? start : 0;
       userPaused = false;
       wantPlay = !!autoplay;
       retries = 0;
       set(-1);
-      video.src = compat ? compat.url(offset) : url;
+      video.src = url;
       video.load();
-      if (!compat && start > 0) {
+      if (start > 0) {
         const jump = () => { try { video.currentTime = start; } catch { /* not seekable yet */ } };
         if (video.readyState >= 1) jump(); else video.addEventListener('loadedmetadata', jump, { once: true });
       }
@@ -65,7 +60,7 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
       try { video.pause(); } catch { /* ignore */ }
       video.removeAttribute('src');
       video.load();
-      src = null; compat = null; wantPlay = false;
+      src = null; wantPlay = false;
       set(-1);
     },
 
@@ -78,31 +73,19 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
     stopVideo() { api.pauseVideo(); },
 
     seekTo(sec) {
-      sec = Math.max(0, +sec || 0);
-      if (compat) {
-        const buffered = bufferedAt(sec - offset);
-        if (buffered) { video.currentTime = sec - offset; return; }
-        offset = sec;                                   // beyond what the stream has: restart it at the new position
-        const wasPlaying = !video.paused || wantPlay;
-        video.src = compat.url(offset);
-        video.load();
-        if (wasPlaying) api.playVideo();
-        set(3);
-        return;
-      }
-      try { video.currentTime = sec; } catch { /* not seekable yet */ }
+      try { video.currentTime = Math.max(0, +sec || 0); } catch { /* not seekable yet */ }
     },
-    getCurrentTime() { return (video.currentTime || 0) + offset; },
+    getCurrentTime() { return video.currentTime || 0; },
     getDuration() {
       const d = video.duration;
-      if (isFinite(d) && d > 0 && !compat) return d;
-      return knownDuration || (isFinite(d) ? d + offset : 0) || 0;
+      if (isFinite(d) && d > 0) return d;
+      return knownDuration || 0;
     },
     getPlayerState() { return state; },
     getVideoLoadedFraction() {
       const dur = api.getDuration();
       if (!dur || !video.buffered.length) return 0;
-      return Math.min(1, (video.buffered.end(video.buffered.length - 1) + offset) / dur);
+      return Math.min(1, video.buffered.end(video.buffered.length - 1) / dur);
     },
 
     getVolume() { return Math.round(video.volume * 100); },
@@ -119,13 +102,6 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
     setDuration(d) { if (d > 0) knownDuration = d; },
   };
 
-  function bufferedAt(t) {
-    for (let i = 0; i < video.buffered.length; i++) {
-      if (t >= video.buffered.start(i) - 0.1 && t <= video.buffered.end(i) - 0.5) return true;
-    }
-    return false;
-  }
-
   // network hiccup while streaming: nudge the element instead of leaving it frozen
   clearInterval(stallTimer);
   let lastT = -1, stuck = 0;
@@ -137,9 +113,9 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
         retries++;
         const at = api.getCurrentTime();
         const wp = wantPlay;
-        if (compat) { offset = at; video.src = compat.url(at); } else { video.src = src; }
+        video.src = src;
         video.load();
-        if (!compat) video.addEventListener('loadedmetadata', () => { try { video.currentTime = at; } catch { /* ignore */ } }, { once: true });
+        video.addEventListener('loadedmetadata', () => { try { video.currentTime = at; } catch { /* ignore */ } }, { once: true });
         if (wp) api.playVideo();
         stuck = 0;
       }

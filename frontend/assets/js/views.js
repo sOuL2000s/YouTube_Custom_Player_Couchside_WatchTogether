@@ -1,7 +1,7 @@
 // Page views. Each render(params, ctx) paints into #view and returns an optional cleanup function.
 import { $, h, icon, store, clear, fmtCount, fmtDuration, timeAgo, fmtDate, richText, chaptersFromDescription, copyText, watchUrl, debounce } from './util.js';
 import { S, on, emit, queue, normItem, clearHistory, clearSaved, toggleSaved, isSaved, saveSettings } from './state.js';
-import { api } from './api.js';
+import { api, getMeta } from './api.js';
 import { navigate, silentReplace } from './router.js';
 import { href, routes, parseInput, routeForParsed } from './parse.js';
 import { toast } from './toast.js';
@@ -179,7 +179,12 @@ export function renderResults({ params }) {
     container: list, skeleton: () => skeletonRows(5),
     fetchPage: async (page) => {
       const r = await api('/api/search', { q, page, size: 20, type: f.type, date: f.date, duration: f.duration, sort: f.sort });
-      if (r.resolved) {                                   // user pasted a URL / ID: jump straight to it
+      if (r.resolved?.type === 'video' && r.resolved.id) {   // a pasted video link: list that video, nothing starts playing
+        const meta = await getMeta(r.resolved.id).catch(() => null);
+        const item = normItem({ id: r.resolved.id, ...(meta || {}), title: meta?.title || `YouTube video ${r.resolved.id}` });
+        return { items: item ? [item] : [], has_more: false };
+      }
+      if (r.resolved) {                                   // user pasted another kind of URL (playlist, channel ...): jump straight to it
         const to = routeForParsed(r.resolved);
         if (to) navigate(href(to), { replace: true });
         return { items: [], has_more: false };
