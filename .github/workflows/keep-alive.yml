@@ -1,0 +1,25 @@
+name: Keep API awake
+
+# Wakes and pings the Render API every 10 minutes. A running instance also pings
+# itself (backend/keepalive.py), but a sleeping one cannot, so this covers that case.
+# Set the repository variable API_BASE to your Render API URL (no trailing slash).
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        env:
+          API_BASE: ${{ vars.API_BASE }}
+        run: |
+          if [ -z "$API_BASE" ]; then
+            echo "::error::Set the repository variable API_BASE (your Render API URL)."
+            exit 1
+          fi
+          curl -fsS --max-time 90 "$API_BASE/api/health"
+          echo

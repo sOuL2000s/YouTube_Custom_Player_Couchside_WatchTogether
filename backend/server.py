@@ -81,6 +81,7 @@ import rooms as rooms_mod
 import ytdl_env
 import torrent_api
 import torrent_search
+import keepalive
 from rooms import RoomError
 
 try:  # the API degrades gracefully (static files + oEmbed) if yt-dlp is missing
@@ -2090,6 +2091,7 @@ def main():
         threading.Thread(target=warm_home_loop, daemon=True).start()
     server = ThreadedServer(("", PORT), Handler)
     print(f"Couchside running at http://localhost:{PORT}")
+    keepalive.start_keep_alive()
     print("  torrents: run in each visitor's browser (nothing is stored on this server); the server only searches and relays .torrent files")
     print(f"  YouTube PO tokens: {ytdl_env.pot_status()}" + ("" if ytdl_env.pot_status() != "off" else " (run build.sh, or set YT_PO_TOKEN)"))
     print(f"  js runtime for YouTube: {ytdl_env.runtime_name() or 'NONE (pip install deno; search details may be limited)'}")
