@@ -27,6 +27,16 @@ export function thumb(item, opts = {}) {
 
 function thumbBase(item, { badge = true } = {}) {
   const wrap = h('div', { class: 'thumb' });
+  if (item.kind === 'link') {                            // artwork when the provider gave us some, otherwise a tinted tile with the provider's name
+    if (item.thumbnail) {
+      const art = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', src: item.thumbnail });
+      art.addEventListener('error', () => art.remove());
+      wrap.append(art);
+    }
+    wrap.append(h('div', { class: 'thumb-bt', style: `${item.thumbnail ? 'display:none;' : ''}background:linear-gradient(135deg,hsl(${hueOf(item.link?.url || item.title)} 50% 28%),hsl(${(hueOf(item.title) + 50) % 360} 50% 20%))` }, icon(item.link?.provider === 'web' ? 'globe' : 'film', 30)),
+      h('span', { class: 'badge' }, ({ spotify: 'Spotify', soundcloud: 'SoundCloud', vimeo: 'Vimeo', twitch: 'Twitch', media: 'file', web: 'web' })[item.link?.provider] || 'link'));
+    return wrap;
+  }
   if (item.kind === 'torrent') {                         // no artwork for a torrent: a tinted tile with the file type
     const ext = (item.title.match(/\.(\w{2,4})$/) || [])[1] || 'video';
     wrap.append(h('div', { class: 'thumb-bt', style: `background:linear-gradient(135deg,hsl(${hueOf(item.torrent?.name || item.title)} 50% 28%),hsl(${(hueOf(item.title) + 50) % 360} 50% 20%))` }, icon('film', 30)),
@@ -89,7 +99,7 @@ export function iconButton(name, label, onClick, cls = '') {
 const fmtSize = (n) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; n = Number(n) || 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return `${n >= 100 || !i ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`; };
 
 function openItem(item, { ctx = null } = {}) {
-  if (item.kind === 'torrent') { playItem(item); return navigate(itemHref(item)); }
+  if (item.kind === 'torrent' || item.kind === 'link') { playItem(item); return navigate(itemHref(item)); }
   if (item.kind === 'artist' || item.kind === 'album' || item.kind === 'mplaylist') return navigate(itemHref(item));
   if (item.kind === 'playlist') return navigate(href(routes.playlist(item.id)));
   if (item.kind === 'channel') return navigate(href(routes.channel(item.handle || item.id)));
@@ -102,6 +112,7 @@ export function itemHref(item) {
   if (item.kind === 'album') return href(routes.music('album', item.id));
   if (item.kind === 'mplaylist') return href(routes.music('playlist', item.id));
   if (item.kind === 'torrent' && item.torrent) return href(routes.torrents('watch', item.torrent.hash, item.torrent.file));
+  if (item.kind === 'link' && item.link) return href(routes.play(item.link.url, item.id));
   if (item.kind === 'playlist') return href(routes.playlist(item.id));
   if (item.kind === 'channel') return href(routes.channel(item.handle || item.id));
   return href(routes.watch({ id: item.id }));

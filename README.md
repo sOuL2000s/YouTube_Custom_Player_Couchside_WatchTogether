@@ -23,7 +23,9 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - **Lyrics in Music mode**: a **Song | Lyrics** switch on every song; time-synced lyrics that highlight and scroll with the music, tap a line to jump there
 - **Phone friendly**: bottom-sheet panels (tap outside, swipe down, X or Escape to close), no sideways scrolling
 - **Watch Together**: create or join a room and watch the same video in sync — play, pause, seek, speed, video changes, a shared queue, chat, host controls (lock/unlock, hand over host); the queue shows who added each video. No accounts, no limits on rooms or people
-- **Voice, camera and screen sharing** in every room (peer-to-peer WebRTC), with speaking indicators, device pickers and a full-size view of anybody's shared screen
+- **Games in every room** (key `g`): chess, Connect Four, Tic-Tac-Toe and Reversi played on a shared board (server-checked rules, seats, resign / draw / rematch, series score), a one-tap **Lichess** game link for two players, a Chess.com launcher, and party-game links (skribbl.io, Gartic Phone, Codenames, playingcards.io). See "Games"
+- **Play almost any link** (key `u`, or paste it in the search box): Spotify tracks / albums / playlists / podcasts, SoundCloud, Vimeo, Twitch, direct audio / video files and HLS streams, and any embeddable web page. They use the same player, queue and room sync as YouTube. See "Other links"
+- **Voice, camera and screen sharing** in every room (peer-to-peer WebRTC, or a **LiveKit** relay server for strict networks, see "LiveKit voice"), with speaking indicators, device pickers and a full-size view of anybody's shared screen
 - **Shared whiteboard** (pen, highlighter, eraser, line, arrow, rectangle, ellipse, text, colours, sizes, undo / redo, live cursors, save as PNG) and **emoji reactions**
 - Friendly handling of unplayable videos (embedding disabled, removed, age-restricted) with auto-skip and "Watch on YouTube"
 - Fallbacks: oEmbed metadata when yt-dlp is blocked; YouTube's own playlist player when a playlist can't be read
@@ -166,6 +168,9 @@ Open http://localhost:8000. Set `PORT` to change the port.
 | `TURN_USERNAME` + `TURN_CREDENTIAL` | Static TURN credentials, if you do not use `TURN_SECRET` |
 | `CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN` | Cloudflare Realtime TURN (free tier): the backend mints short-lived credentials for you |
 | `METERED_DOMAIN` + `METERED_API_KEY` | Metered TURN (free tier): `METERED_DOMAIN` is like `yourapp.metered.live` |
+| `LIVEKIT_URL` + `LIVEKIT_API_KEY` + `LIVEKIT_API_SECRET` | Switch room calls to a LiveKit server (LiveKit Cloud free tier, or your own). Set all three; the secret stays on the backend and only short-lived join tokens reach browsers. See "LiveKit voice" |
+| `VOICE_ENGINE` | `auto` (default: LiveKit when configured, else peer-to-peer), `mesh` (force peer-to-peer) or `livekit` |
+| `LIVEKIT_TOKEN_TTL` | Lifetime of a join token in seconds (default 21600) |
 | `MUSIC_REGION` | Two-letter country for YouTube Music results and charts (default `US`; e.g. `IN`) |
 
 > Playback itself goes through YouTube's embedded player and does not depend on the backend. If YouTube blocks your server's IP, search/metadata may degrade (the app falls back to oEmbed and YouTube's native playlist player) — set `YT_COOKIES` or `YT_PROXY` to restore full data.
@@ -206,6 +211,28 @@ Voice/video normally flows directly between browsers. On some networks (corporat
 
 After a redeploy, open `/api/room/ice` on your backend: it should list a `turn:`/`turns:` server and `"relay": true`. With a relay available, the app switches a person to it automatically when a direct connection will not carry audio.
 
+## LiveKit voice (the reliable fix for "I can't hear you")
+By default calls go straight between browsers (mesh WebRTC) and use TURN as a fallback. A TURN relay that is shared, static or flaky is the usual reason friends see each other's "talking" light but hear nothing. **LiveKit** replaces the mesh with a server (an SFU): everybody connects once, outwards, over TLS / TCP 443 if they must, which works from almost every network, and it also uses far less upload with more than three people.
+
+1. Create a free project at [livekit.io](https://livekit.io) (LiveKit Cloud) or run your own LiveKit server. Copy its WebSocket URL (`wss://<project>.livekit.cloud`), an API key and its secret.
+2. On the backend (Render: the API service's *Environment* tab) set `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Redeploy.
+3. Check `GET /api/room/ice` on your backend: the response contains a `voice` object with `"engine": "livekit"` (no key or secret is shown). Everyone in a room then uses LiveKit automatically; no frontend setting is needed. Remove the variables, or set `VOICE_ENGINE=mesh`, to go back.
+4. In a room open the call settings and press **Test my connection**: it reports whether your network can reach the call server and which path it took.
+
+The browser library is vendored in `frontend/assets/vendor/livekit-client.umd.js` (Apache-2.0), so no CDN is involved. **Cloudflare** also works, as TURN for the peer-to-peer mode (`CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN`, see above); Cloudflare's SFU is not used. Camera and screen sharing travel through LiveKit as well.
+
+## Games
+Press `g` in a room (or the gamepad button in the call dock). Chess, Connect Four, Tic-Tac-Toe and Reversi run on the server, which checks every move; the lobby shows the open seats and anyone can spectate. The first two to sit play; leaving a running game resigns it; a rematch swaps colours and keeps the series score. A game survives a backend restart while someone stays connected.
+- **Lichess:** *Create a Lichess game* calls Lichess's open-challenge API (no account needed) and gives a white link and a black link; send them to the room with one tap. Both players open their own link.
+- **Chess.com** has no public API for creating games, so the app only opens its play page; share the game link in chat (links in chat are clickable).
+- Party games (skribbl.io, Gartic Phone, Codenames, playingcards.io) open in a new tab; paste the room link they give you into the chat.
+
+## Other links
+Paste any link in the search box, or press `u`. Spotify, SoundCloud, Vimeo, Twitch, direct audio / video files, HLS (`.m3u8`) streams and embeddable web pages open in the same player; queue them, share them in a room and everybody plays them in sync (the host's play, pause and seeking are mirrored).
+- **Spotify (no Premium needed):** a pasted Spotify track, album or playlist is converted into the same songs on YouTube Music and played in full in the normal player, so it works for everybody in a room. The first songs start within seconds, the rest of a playlist (up to 300 songs) is found in the background; songs YouTube Music does not have are skipped and counted. The server reads the song list through Spotify's Web API when `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` are set, and otherwise from the link's public embed page (public playlists only; no key needed). Podcasts and artist pages have no YouTube Music version and open in Spotify's own player (30-second previews unless Premium). A selector in the *Play a link* dialog switches back to Spotify's player. Matching is by title, artist and length, so now and then it picks a different recording.
+- **Web pages** can only be shown (many sites forbid embedding) and cannot be time-synced; they are opened for everyone, with an "open in a new tab" fallback.
+- Links are fetched by the server with SSRF protection (no private addresses). New keys: `g` games, `u` open link.
+
 ## Deploy (Render)
 `render.yaml` defines a Python web service named `couchside-watch-party-api` (`backend/`) and a static site named `couchside-watch-party` (`frontend/`), so the site lives at `https://couchside-watch-party.onrender.com` with an SPA rewrite so deep links like `/watch?v=…` work. The frontend finds the backend automatically (override: `?api=https://your-backend` in the URL, or `localStorage["ytp.api"]``).
 
@@ -241,7 +268,7 @@ The name appears in `frontend/index.html` (title, meta tags, header logo), `fron
 
 ## Known limits
 - YouTube Music's web endpoints are unofficial and were reachable only through stand-ins during development; if search or artist pages ever stop working the app falls back to plain YouTube.
-- Calls need a TURN relay to be reliable on strict NATs / corporate firewalls (see above); the app retries, restarts ICE and adapts bitrate on bad links, but no software can relay media without one.
+- Calls need a TURN relay (or LiveKit, see above) to be reliable on strict NATs / corporate firewalls (see above); the app retries, restarts ICE and adapts bitrate on bad links, but no software can relay media without one.
 - Torrent-site scraping depends on those sites being reachable from your server and on their markup; use `TORRENT_MIRRORS` when one is blocked.
 - In-browser torrents only reach WebRTC peers and web seeds (see "Torrents on your own device"); many torrents listed by the index sites have none.
 - Lyrics come from LRCLIB and the `syncedlyrics` providers; coverage varies by language and song, and a few tracks will have none. The server needs outbound access to lrclib.net.

@@ -14,6 +14,7 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
   let wantPlay = false;
   let stallTimer = null;
   let retries = 0;
+  let cleanup = null;         // set while hls.js drives the element
 
   const set = (st) => { if (st !== state) { state = st; onState({ data: st }); } };
 
@@ -41,15 +42,16 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
     video,
 
     /** url: the media URL; opts: { start, autoplay, duration } */
-    load(url, { start = 0, autoplay = true, duration = 0 } = {}) {
+    load(url, { start = 0, autoplay = true, duration = 0, attach = null } = {}) {
+      if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
       src = url;
       knownDuration = duration || 0;
       userPaused = false;
       wantPlay = !!autoplay;
       retries = 0;
       set(-1);
-      video.src = url;
-      video.load();
+      if (attach) cleanup = attach(video) || null;          // e.g. hls.js for .m3u8 streams in browsers that cannot play them natively
+      else { video.src = url; video.load(); }
       if (start > 0) {
         const jump = () => { try { video.currentTime = start; } catch { /* not seekable yet */ } };
         if (video.readyState >= 1) jump(); else video.addEventListener('loadedmetadata', jump, { once: true });
@@ -57,6 +59,7 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
       if (autoplay) api.playVideo();
     },
     unload() {
+      if (cleanup) { try { cleanup(); } catch { /* ignore */ } cleanup = null; }
       try { video.pause(); } catch { /* ignore */ }
       video.removeAttribute('src');
       video.load();
@@ -109,7 +112,7 @@ export function createH5(video, { onState = () => {}, onRate = () => {}, onError
     if (!src || video.paused || video.ended) { stuck = 0; return; }
     if (Math.abs(video.currentTime - lastT) < 0.01) {
       stuck++;
-      if (stuck === 12 && retries < 3) {                // ~6 s without progress while "playing": reload at the same spot
+      if (stuck === 12 && retries < 3 && !cleanup) {                // ~6 s without progress while "playing": reload at the same spot
         retries++;
         const at = api.getCurrentTime();
         const wp = wantPlay;

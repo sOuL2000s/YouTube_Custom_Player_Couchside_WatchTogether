@@ -47,6 +47,7 @@
   <div class="top-right">
     <button id="btnSearchM" class="icon-btn only-mobile" aria-label="Search" data-icon="search"></button>
     <button id="btnRoom" class="btn room-btn" aria-label="Watch together" aria-haspopup="dialog" title="Watch together with friends (w)"><span data-icon="users" data-size="20"></span><span class="room-btn-label">Watch together</span><span id="roomCount" class="room-count" hidden></span></button>
+    <button id="btnLink" class="icon-btn" aria-label="Play a link" title="Play a Spotify, SoundCloud, Vimeo, Twitch link, file or web page (u)" data-icon="link"></button>
     <button id="btnHelp" class="icon-btn" aria-label="Keyboard shortcuts" title="Shortcuts (?)" data-icon="keyboard"></button>
     <button id="btnTheme" class="icon-btn" aria-label="Toggle theme"></button>
   </div>
@@ -83,6 +84,7 @@
 <div id="playerShell" class="empty" data-mode="hidden">
   <div class="player-frame">
     <div id="ytHost"></div>
+    <div id="extHost" class="ext-host"></div>
     <video id="h5Video" class="h5-video" playsinline preload="auto" crossorigin="anonymous"></video>
     <div id="playerOverlay" class="player-overlay" hidden></div>
     <button id="miniHit" class="mini-hit" aria-label="Expand player" title="Click to expand"></button>

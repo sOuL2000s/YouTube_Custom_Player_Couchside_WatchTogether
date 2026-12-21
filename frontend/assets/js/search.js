@@ -4,6 +4,7 @@ import { S, on, pushRecent, removeRecent } from './state.js';
 import { api, backend, onBackend } from './api.js';
 import { navigate } from './router.js';
 import { parseInput, routeForParsed, routes, href } from './parse.js';
+import { isOtherLink, spotifyConvertible, spotifyViaYouTube, openLink } from './links.js';
 import { toast } from './toast.js';
 import { submitTorrentQuery } from './torrentui.js';
 import { goMusic } from './musicui.js';
@@ -38,7 +39,7 @@ export function initSearch() {
   updateClear();
   const paintMode = () => {
     const bt = S.ui.mode === 'torrent', mus = S.ui.mode === 'music';
-    input.placeholder = bt ? 'Search torrents, or paste a magnet link / .torrent URL' : mus ? 'Search songs, albums, artists, playlists…' : 'Search, or paste any YouTube link / ID / @handle';
+    input.placeholder = bt ? 'Search torrents, or paste a magnet link / .torrent URL' : mus ? 'Search songs, albums, artists, playlists…' : 'Search, or paste any link: YouTube, Spotify, SoundCloud, a web page…';
     document.querySelectorAll('.mode-tab').forEach((a) => a.classList.toggle('active', a.dataset.mode === (bt ? 'torrent' : mus ? 'music' : 'yt')));
   };
   on('mode', paintMode);
@@ -59,6 +60,7 @@ export function submit(raw) {
   closeMobileSearch();
   if (S.ui.mode === 'torrent') { input.blur(); submitTorrentQuery(text); return; }
   if (S.ui.mode === 'music') { input.blur(); goMusic(text); return; }
+  if (isOtherLink(text)) { input.blur(); if (spotifyConvertible(text) && spotifyViaYouTube()) openLink(text).catch((err) => toast(err?.message || 'That link could not be opened.')); else navigate(href(routes.play(text))); return; }            // Spotify, SoundCloud, Vimeo, Twitch, a file or a web page
   const parsed = parseInput(text);
   if (parsed.type === 'video') {                  // a pasted video link is shown as a result: pick what to do (play, queue, ...) without disturbing what is playing
     input.blur();

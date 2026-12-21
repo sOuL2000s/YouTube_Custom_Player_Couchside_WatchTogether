@@ -1,6 +1,7 @@
 // The playback engine: wraps the YouTube IFrame player and owns "what plays next".
 import { $, h, icon, clear, clamp, watchUrl, thumbFor, uid, fmtDuration } from './util.js';
-import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent, saveProgress, resumePoint } from './state.js';
+import { S, emit, on, queue, addHistory, saveSettings, normItem, persistCurrent, persistCtx, updateHistoryMeta, isTorrent, isLink, saveProgress, resumePoint } from './state.js';
+import { createExternal, loadScript } from './extplayers.js';
 import { api, getMeta } from './api.js';
 import { createH5 } from './h5.js';
 import * as tapi from './tapi.js';
@@ -13,7 +14,8 @@ const ENDED = 0, PLAYING = 1, PAUSED = 2, BUFFERING = 3, CUED = 5;
 let yt = null;                 // the ACTIVE engine: the YouTube IFrame player or the HTML5 adapter (same API)
 let ytPlayer = null;           // the IFrame player itself
 let ytReady = false;
-let h5 = null;                 // HTML5 <video> adapter, used for torrents
+let h5 = null;                 // HTML5 <video> adapter, used for torrents and direct media links
+let ext = null;                // adapter for Spotify / SoundCloud / Vimeo / Twitch / web-page links (extplayers.js)
 let ready = false;             // is the active engine usable?
 let pendingLoad = null;
 let tLoad = 0;                 // counter that invalidates a torrent load that has been superseded
@@ -56,20 +58,23 @@ const unplayable = new Set();          // ids that errored this session, skipped
 export const isReady = () => ready;
 export const getYT = () => yt;
 export const isH5 = () => yt === h5 && !!h5;
+export const isExt = () => yt === ext && !!ext;
 export const getTorrentCtl = () => tCtl;
 
 /** Switch the active engine. Only one of them is ever shown and playing. */
 function useEngine(kind) {
   const shell = els.shell;
-  const next = kind === 'h5' ? h5 : ytPlayer;
+  const next = kind === 'h5' ? h5 : kind === 'ext' ? ext : ytPlayer;
   // whatever played before must be silent now
   if (yt && yt !== next) {
     try {
       if (yt === ytPlayer) { if (ytReady) ytPlayer.pauseVideo(); }
       else if (yt === h5) h5.unload();
+      else if (yt === ext) ext.unload();
     } catch { /* ignore */ }
   }
   if (kind === 'h5') { yt = h5; ready = true; }
+  else if (kind === 'ext') { yt = ext; ready = true; }
   else { stopTorrentWatch(); yt = ytPlayer; ready = ytReady; }
   if (shell) shell.dataset.engine = kind;
   document.body.dataset.engine = kind;
@@ -104,7 +109,15 @@ function loadYouTubeApi() {
 }
 
 export function initPlayer() {
-  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay'), video: $('#h5Video') };
+  els = { shell: $('#playerShell'), host: $('#ytHost'), overlay: $('#playerOverlay'), video: $('#h5Video'), ext: $('#extHost') };
+  if (els.ext) {
+    ext = createExternal(els.ext, {
+      onState: (e) => { if (yt === ext) onStateChange(e); },
+      onError: onExtError,
+      onMeta: ({ duration }) => { if (yt === ext && S.current && duration > 0 && S.current.duration !== Math.round(duration)) { S.current.duration = Math.round(duration); emit('current', S.current); } },
+      onPreview: () => toast('Spotify is playing a 30-second preview. Sign in to Spotify in this browser for full songs.', { timeout: 7000 }),
+    });
+  }
   if (els.video) {
     h5 = createH5(els.video, {
       onState: onStateChange,
@@ -162,7 +175,7 @@ function createPlayer() {
 
 function onReady() {
   ytReady = true;
-  if (yt !== h5) { yt = ytPlayer; ready = true; }
+  if (yt !== h5 && yt !== ext) { yt = ytPlayer; ready = true; }
   S.ui.playerReady = true;
   try {
     ytPlayer.setVolume(S.settings.volume);
@@ -306,6 +319,7 @@ export function clearOverlay() {
 
 export function openOnYouTube(item = S.current) {
   if (!item || isTorrent(item)) return;
+  if (isLink(item)) { window.open(item.link.url, '_blank', 'noopener,noreferrer'); return; }
   let t = 0;
   try { t = ready ? yt.getCurrentTime() : 0; } catch { /* ignore */ }
   window.open(watchUrl(item.id, t > 5 ? t : 0), '_blank', 'noopener');
@@ -316,6 +330,7 @@ function loadNow({ id, start = 0, end = null, autoplay = true }) {
   lastLoadAt = Date.now();
   if (!good || good.id !== id) good = null;
   if (isTorrent(S.current) && S.current.id === id) return loadTorrent(S.current, { start, autoplay });
+  if (isLink(S.current) && S.current.id === id) return loadLink(S.current, { start, autoplay });
   tLoad++;                                              // a torrent that is still connecting must not take over
   const run = () => {
     if (yt !== ytPlayer || !ready) useEngine('yt');
@@ -353,7 +368,7 @@ function loadNow({ id, start = 0, end = null, autoplay = true }) {
 function isGeneric(title) { return !title || title === 'YouTube video'; }
 
 async function ensureMeta(id) {
-  if (isTorrent(S.current)) return;
+  if (isTorrent(S.current) || isLink(S.current)) return;
   const m = await getMeta(id);
   if (!m || S.current?.id !== id) return;
   const patch = {};
@@ -417,7 +432,7 @@ export function playItem(raw, opts = {}) {
     toast(`Continuing from ${fmtDuration(resumed)}`, { timeout: 6000, action: { label: 'Start over', onClick: () => { seekTo(0); saveProgress(item.id, 0, S.ui.dur); } } });
   }
   updateMediaSession();
-  if (isGeneric(item.title) && !isTorrent(item)) ensureMeta(item.id);
+  if (isGeneric(item.title) && !isTorrent(item) && !isLink(item)) ensureMeta(item.id);
   scheduleRelated();
   if (!opts.fromRoom && hooks.active() && hooks.load) {
     hooks.load(S.current, { start: start || 0, auto: !!opts.auto, basis, autoplay });
@@ -517,6 +532,7 @@ export const nativePipSupported = () => !!(document.pictureInPictureEnabled || e
 /** Live streams start over; everything else (videos, songs, torrents, shorts) is remembered and continues where it stopped. */
 function canResume(item) {
   if (!item || item.kind === 'spotify') return false;
+  if (item.kind === 'link' && !['soundcloud', 'vimeo', 'media'].includes(item.link?.provider)) return false;       // embeds without a clock (Spotify, web pages, Twitch) always start fresh
   if (item.live_status === 'is_live' || item.live_status === 'is_upcoming') return false;
   return true;
 }
@@ -569,7 +585,7 @@ function watchPosition(cur, st) {
 /** The video started over by itself: put it back where the cache says it was. */
 function maybeRecover(why) {
   const c = S.current;
-  if (!c?.id || S.native) return false;
+  if (!c?.id || S.native || isLink(c)) return false;                    // embeds from other sites are never reloaded behind the person's back
   const e = posCache[c.id];
   const at = e && e.t >= 8 ? e.t : 0;
   if (!at) return false;
@@ -866,6 +882,19 @@ export function playCtxAt(i) {
 }
 
 /** Add to queue with feedback. */
+/** Add songs to the end of the running list `id` (a list that is still being built, e.g. a converted Spotify playlist). */
+export function appendCtxItems(id, items) {
+  const c = S.ctx;
+  if (!c || c.native || c.id !== id) return 0;
+  const known = new Set(c.items.map((i) => i.id));
+  const fresh = items.map(normItem).filter((i) => i && !known.has(i.id));
+  if (!fresh.length) return 0;
+  c.items.push(...fresh);
+  persistCtx();
+  emit('ctx');
+  return fresh.length;
+}
+
 export function enqueue(items, { next = false } = {}) {
   const n = queue.add(items, { next });
   if (n) {
@@ -879,12 +908,12 @@ export function enqueue(items, { next = false } = {}) {
 // ------------------------------------------------------------------ related --
 function scheduleRelated() {
   clearTimeout(relatedTimer);
-  if (isTorrent(S.current)) { S.related = { for: S.current.id, items: [] }; emit('related'); return; }
+  if (isTorrent(S.current) || isLink(S.current)) { S.related = { for: S.current.id, items: [] }; emit('related'); return; }
   relatedTimer = setTimeout(() => loadRelated(S.current), 1500);
 }
 
 export async function loadRelated(item, { force = false } = {}) {
-  if (!item || !item.id || isTorrent(item)) return;
+  if (!item || !item.id || isTorrent(item) || isLink(item)) return;
   if (!force && S.related.for === item.id && !S.related.error) return;
   S.related = { for: item.id, items: [], loading: true };
   emit('related');
@@ -930,6 +959,64 @@ function stopTorrentWatch() {
 
 function setTorrentStatus(text, sub = '') {
   emit('torrent:status', { text, sub, ctl: tCtl });
+}
+
+// ------------------------------------------------------------ links ---
+let hlsInst = null;
+
+/** Spotify, SoundCloud, Vimeo, Twitch, web pages (the ext engine) and plain audio / video files (the HTML5 engine). */
+function loadLink(item, { start = 0, autoplay = true }) {
+  tLoad++;                                                   // a torrent that is still connecting must not take over
+  clearOverlay();
+  clearTimeout(stallTimer);
+  if (autoplay) bgHooks.userPlay(); else bgHooks.userPause();
+  const l = item.link;
+  if (l.provider === 'media') {
+    useEngine('h5');
+    loadMedia(item, { start, autoplay });
+    return;
+  }
+  useEngine('ext');
+  ext.load(item, { start, autoplay });
+}
+
+async function loadMedia(item, { start, autoplay }) {
+  const my = tLoad;
+  const url = item.link.url;
+  els.video.removeAttribute('crossorigin');                  // files on other sites rarely send CORS headers; playing them does not need it
+  const opts = { start, autoplay, duration: item.duration || 0 };
+  if (/\.m3u8(\?|$)/i.test(url) && !els.video.canPlayType('application/vnd.apple.mpegurl')) {
+    try { await loadScript(new URL('../vendor/hls.min.js', import.meta.url).href, () => !!window.Hls); } catch { /* handled below */ }
+    if (my !== tLoad) return;
+    if (!window.Hls?.isSupported()) { onExtError('failed', item); return; }
+    opts.attach = (video) => {
+      hlsInst = new window.Hls({ startPosition: start > 0 ? start : -1 });
+      hlsInst.on(window.Hls.Events.ERROR, (_e, d) => { if (d.fatal) onExtError('failed', item); });
+      hlsInst.loadSource(url);
+      hlsInst.attachMedia(video);
+      return () => { try { hlsInst?.destroy(); } catch { /* ignore */ } hlsInst = null; };
+    };
+  }
+  h5.load(url, opts);
+}
+
+const EXT_ERRORS = {
+  blocked: { title: "The player couldn't load", text: "This site's player was blocked (an ad-blocker or firewall?). You can still open it in its own tab." },
+  autoplay: { title: 'Press play to start', text: 'Your browser blocked autoplay.', play: true },
+  unavailable: { title: 'Not available here', text: 'The owner has not allowed this to be played on other websites, or it is private.' },
+  offline: { title: 'This channel is offline', text: "It isn't live right now." },
+  not_embeddable: { title: 'This page cannot be shown inside Couchside', text: 'The site does not allow itself to be embedded. Open it in a new tab: everyone in the room gets the same link.' },
+  failed: { title: "This couldn't be played", text: 'The link did not load. Check that it works in its own tab.' },
+};
+
+function onExtError(kind, item = S.current) {
+  const info = EXT_ERRORS[kind] || EXT_ERRORS.failed;
+  const url = item?.link?.url;
+  const actions = [];
+  if (info.play) actions.push({ label: 'Play', primary: true, onClick: () => { clearOverlay(); try { yt.playVideo(); } catch { /* ignore */ } } });
+  if (url) actions.push({ label: 'Open in a new tab', primary: !info.play, onClick: () => window.open(url, '_blank', 'noopener,noreferrer') });
+  if (kind !== 'autoplay' && kind !== 'not_embeddable') actions.push({ label: 'Try again', onClick: () => { if (S.current && isLink(S.current)) { clearOverlay(); loadLink(S.current, { start: S.ui.time || 0, autoplay: true }); } } });
+  showOverlay({ icon: 'alert', title: info.title, text: info.text, actions });
 }
 
 async function loadTorrent(item, { start = 0, autoplay = true }) {
@@ -1061,6 +1148,7 @@ export function closePlayer() {
   // 2) silence every engine
   try { if (ytReady) ytPlayer.stopVideo(); } catch { /* ignore */ }
   try { h5?.unload(); } catch { /* ignore */ }
+  try { ext?.unload(); } catch { /* ignore */ }
   stopTorrentWatch();
   emit('torrent:status', { text: '', sub: '', ctl: null });
   useEngine('yt');
@@ -1080,7 +1168,7 @@ export function closePlayer() {
   emit('player:state', -1);
   emit('pip', false);
   updateMediaSession();
-  if (S.ui.route === 'watch') navigate(S.ui.lastPage && !/^\/(watch|torrents\/watch)/.test(S.ui.lastPage) ? S.ui.lastPage : '/', { replace: true });
+  if (S.ui.route === 'watch') navigate(S.ui.lastPage && !/^\/(watch|play|torrents\/watch)/.test(S.ui.lastPage) ? S.ui.lastPage : '/', { replace: true });
   syncShell();
 
   toast(inRoom ? 'Stopped for you. The room keeps playing.' : (snap.queue?.length ? 'Player closed and queue cleared' : 'Player closed'), {
@@ -1110,6 +1198,7 @@ export function currentWatchHref() {
   const c = S.current;
   if (!c?.id) return null;
   if (isTorrent(c)) return href(routes.torrents('watch', c.torrent.hash, c.torrent.file));
+  if (isLink(c)) return href(routes.play(c.link.url, c.id));
   return href(routes.watch({
     id: c.id, list: ytListId(), index: ytListId() && S.ctx.index >= 0 ? S.ctx.index + 1 : null,
   }));
@@ -1141,7 +1230,7 @@ export function togglePip(force) {
     S.ui.pip = true;
     if (S.settings.miniHidden) saveSettings({ miniHidden: false });
     emit('pip', true);
-    navigate(S.ui.lastPage && !/^\/watch/.test(S.ui.lastPage) ? S.ui.lastPage : '/');
+    navigate(S.ui.lastPage && !/^\/(watch|play)/.test(S.ui.lastPage) ? S.ui.lastPage : '/');
     return;
   }
   if (S.settings.miniHidden) { saveSettings({ miniHidden: false }); syncShell(); return; }
@@ -1183,7 +1272,7 @@ function updateMediaSession() {
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: S.current.title || 'YouTube video', artist: S.current.channel || '',
-      artwork: isTorrent(S.current) ? [] : S.current.music && S.current.thumbnail ? [{ src: S.current.thumbnail, sizes: '320x320' }] : [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
+      artwork: isTorrent(S.current) || (isLink(S.current) && !S.current.thumbnail) ? [] : S.current.music && S.current.thumbnail ? [{ src: S.current.thumbnail, sizes: '320x320' }] : [{ src: S.current.thumbnail || thumbFor(S.current.id), sizes: '320x180', type: 'image/jpeg' }],
     });
   } catch { /* ignore */ }
 }
@@ -1201,4 +1290,4 @@ function bindMediaSession() {
   on('current', updateMediaSession);
 }
 
-export { PLAYING, PAUSED, ENDED, BUFFERING, CUED, uid, isTorrent };
+export { PLAYING, PAUSED, ENDED, BUFFERING, CUED, uid, isTorrent, isLink };

@@ -13,6 +13,7 @@ import {
 import { paintPipButtons } from './mini.js';
 import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
 import { renderTorrents } from './torrentui.js';
+import { renderPlay } from './links.js';
 import { renderMusic } from './musicui.js';
 import { renderForYouFeed, plays as tastePlays } from './taste.js';
 
@@ -414,6 +415,7 @@ export function renderWatch({ params }) {
   offs.push(on('current', (cur) => {
     if (dead || !cur?.id) return;
     if (cur.kind === 'torrent' && cur.torrent) { navigate(href(routes.torrents('watch', cur.torrent.hash, cur.torrent.file)), { replace: true }); return; }   // the room moved on to a torrent
+    if (cur.kind === 'link' && cur.link) { navigate(href(routes.play(cur.link.url, cur.id)), { replace: true }); return; }                                   // ... or to a link (Spotify, SoundCloud, a web page ...)
     if (cur.id !== id) {                                  // auto-advanced to another track: keep URL + details in sync
       id = cur.id;
       silentReplace(routes.watch({ id, list: ytListId(), index: ytListId() && S.ctx.index >= 0 ? S.ctx.index + 1 : null }));
@@ -565,6 +567,6 @@ export function renderSaved() {
 }
 
 export const VIEWS = {
-  home: renderHome, results: renderResults, watch: renderWatch, link: renderLink,
+  home: renderHome, results: renderResults, watch: renderWatch, play: renderPlay, link: renderLink,
   playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents, music: renderMusic,
 };

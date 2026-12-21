@@ -20,6 +20,7 @@ export const R = {
   state: null,                 // the room's playback state as last heard from the server
   chat: [], status: 'idle',    // idle | connecting | live | reconnecting
   board: [],                   // whiteboard strokes (kept up to date by board.js)
+  game: null,                  // the room's board game (chess, connect four, ...), see games.js
   detached: false,             // I closed my player: the room keeps playing, I do not follow it until I rejoin
   offset: 0,                   // server clock minus local clock, in ms
 };
@@ -145,15 +146,36 @@ export const sendRtc = (to, kind, data) => {
 };
 export const sendMedia = (media) => sendFast('media', media, { retries: 6 });
 export const sendDraw = (payload) => sendFast('draw', payload);
+/** Board game action (start / sit / move / resign / ...). Goes through the main lane so moves stay in order; the answer carries the new game. */
+export async function sendGame(op, payload = {}) {
+  if (!R.code) return null;
+  try {
+    const res = await request('POST', '/api/room/event', { code: R.code, token: R.token, type: 'game', op, ...payload });
+    if (res?.game !== undefined) applyGame(res.game);
+    return res;
+  } catch (err) {
+    if (err.code === 'not_member' || err.code === 'room_not_found') scheduleReconnect(0);
+    return null;
+  }
+}
 export const sendReaction = (emoji) => sendFast('react', { emoji });
 
 let iceCache = null;
+/** Which voice engine does this server use for calls: 'livekit' (one relay server for everybody) or 'mesh' (peer to peer)? Everybody in a room has to use the same one, so only the server decides. */
+export const voiceEngine = () => iceCache?.voice?.engine || 'mesh';
+export const voiceProblem = () => iceCache?.voice?.problem || null;
+export const iceInfo = () => iceCache;
+/** A LiveKit join token for me in this room (null when the server uses peer-to-peer calls). */
+export async function voiceToken() {
+  const r = await request('POST', '/api/room/voice', { code: R.code, token: R.token });
+  return r.engine === 'livekit' ? r : null;
+}
 /** STUN/TURN servers from the backend (cached; falls back to public STUN if the backend cannot be asked). */
 export async function iceServers() {
   if (iceCache && iceCache.until > Date.now()) return iceCache.servers;
   try {
     const r = await request('GET', '/api/room/ice');
-    iceCache = { servers: r.iceServers || [], relay: !!r.relay, until: Date.now() + 30 * 60e3 };
+    iceCache = { servers: r.iceServers || [], relay: !!r.relay, provider: r.provider || null, tls443: !!r.relay_tls443, voice: r.voice || { engine: 'mesh' }, until: Date.now() + 30 * 60e3 };
   } catch {
     iceCache = { servers: [{ urls: ['stun:stun.l.google.com:19302'] }], relay: false, until: Date.now() + 60e3 };
   }
@@ -199,6 +221,7 @@ function openStream() {
   listen('notice', (n) => emit('room:notice', n));
   listen('rtc', (d) => emit('room:rtc', d));
   listen('draw', (d) => emit('room:draw', d));
+  listen('game', (d) => applyGame(d.game));
   listen('react', (d) => emit('room:react', d));
   src.onerror = () => {
     if (mySeq !== connectSeq) return;
@@ -215,6 +238,7 @@ function rejoinPayload() {
     queue: S.queue.map(slimItem),
     host: isHost(), locked: R.locked,
     board: R.board.filter((st) => st.done).slice(-1500),
+    game: R.game,
   };
 }
 
@@ -307,7 +331,7 @@ function exitRoom() {
   clearInterval(driftTimer);
   closeStream();
   const wasIn = !!R.code;
-  Object.assign(R, { code: null, token: null, mid: null, members: [], host: null, locked: false, state: null, chat: [], board: [], detached: false });
+  Object.assign(R, { code: null, token: null, mid: null, members: [], host: null, locked: false, state: null, chat: [], board: [], game: null, detached: false });
   session.clear();
   setQueueHook(null);
   if (wasIn) queue.reloadPersonal();
@@ -360,11 +384,18 @@ function applySnapshot(snap) {
   if (snap.chat) { const have = new Set(R.chat.map((m) => m.id)); R.chat.push(...snap.chat.filter((m) => !have.has(m.id))); R.chat.sort((a, b) => a.id - b.id); }
   queue.setMirror(snap.queue);
   R.board = Array.isArray(snap.board) ? snap.board : R.board;
+  applyGame(snap.game || null);
   R.state = null;                                    // a restarted server counts revisions from scratch
   applyState(snap.state, { kind: 'snapshot', initial: true });
   emit('room:members');
   emit('room:chat');
   emit('room:board');
+}
+
+function applyGame(g) {
+  if (g && R.game && g.id === R.game.id && g.rev < R.game.rev) return;       // an older broadcast overtaken by a newer one
+  R.game = g || null;
+  emit('room:game', R.game);
 }
 
 function applyMembers(d) {
@@ -452,6 +483,7 @@ function slimItem(it) {
     by: it.by || '', by_mid: it.by_mid || null,        // who queued it (the server sets this itself for new items)
     played: !!it.played,
     ...(it.kind === 'torrent' && it.torrent ? { kind: 'torrent', torrent: it.torrent } : {}),   // everybody adds the magnet to their own client
+    ...(it.kind === 'link' && it.link ? { kind: 'link', link: it.link } : {}),               // the server rebuilds provider and address from the URL itself
     ...(it.music ? { music: true } : {}),
   };
 }

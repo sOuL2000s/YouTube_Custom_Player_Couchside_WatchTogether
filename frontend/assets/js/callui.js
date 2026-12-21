@@ -6,9 +6,10 @@ import { on } from './state.js';
 import { R, roomActive, sendReaction, iceHasRelay } from './room.js';
 import {
   C, supports, toggleMic, toggleCam, toggleScreen, remoteStreams, localStreams, listDevices,
-  chooseMic, chooseCam, chooseSpeaker, setCallVolume, enableSound, initRtc, reconnectAudio, peerInfo,
+  chooseMic, chooseCam, chooseSpeaker, setCallVolume, enableSound, initRtc, reconnectAudio, peerInfo, connectionTest,
 } from './rtc.js';
 import { toggleBoard, openBoard, boardOpen, boardUnseen, initBoard } from './board.js';
+import { toggleGames, gamesOpen, gamesUnseen, initGames } from './games.js';
 import { toast } from './toast.js';
 
 const EMOJI = ['👍', '❤️', '😂', '😮', '👏', '🔥', '🎉', '😢'];
@@ -33,11 +34,14 @@ function build() {
   const screen = btn('btnScreen', 'monitor', 'Share your screen', toggleScreen);
   const react = btn('btnReact', 'smile', 'Send a reaction', () => togglePop('react'));
   const board = btn('btnBoard', 'pencil', 'Whiteboard (b)', toggleBoard);
+  const games = btn('btnGames', 'gamepad', 'Games (g)', toggleGames);
+  const gamesDot = h('span', { class: 'badge-dot', hidden: true }, '•');
+  games.append(gamesDot);
   const gear = btn('btnCallSettings', 'settings', 'Audio and video settings', () => togglePop('settings'));
   const unseen = h('span', { class: 'badge-dot', hidden: true }, '•');
   board.append(unseen);
   screen.hidden = !supports.screen();
-  [mic, cam, screen, react, board, gear].forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  [mic, cam, screen, react, board, games, gear].forEach((b) => b.setAttribute('aria-pressed', 'false'));
 
   const reactPop = h('div', { class: 'call-pop react-pop', id: 'reactPop', hidden: true, role: 'menu', 'aria-label': 'Reactions' },
     ...EMOJI.map((e) => h('button', { class: 'emoji', type: 'button', role: 'menuitem', 'aria-label': `React ${e}`, onClick: () => { sendReaction(e); closePops(); } }, e)));
@@ -49,6 +53,15 @@ function build() {
   const meter = h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i'));
   const diag = h('div', { class: 'call-diag', 'aria-live': 'polite' });
   const fixBtn = h('button', { class: 'btn', type: 'button', onClick: () => { reconnectAudio(); closePops(); } }, icon('refresh', 16), 'Reconnect audio');
+  const testOut = h('div', { class: 'test-out', 'aria-live': 'polite' });
+  const testBtn = h('button', { class: 'btn', type: 'button', onClick: async () => {
+    testBtn.disabled = true; testOut.replaceChildren(h('div', { class: 'muted small' }, 'Testing this network…'));
+    try {
+      const lines = await connectionTest();
+      testOut.replaceChildren(...lines.map((l) => h('div', { class: `diag-row${l.ok ? ' good' : ' bad'}` }, `${l.ok ? '✓' : '✗'} ${l.text}`)));
+    } catch (err) { testOut.replaceChildren(h('div', { class: 'diag-row bad' }, `The test could not run: ${err?.message || err}`)); }
+    testBtn.disabled = false;
+  } }, icon('refresh', 16), 'Test my connection');
   const spkRow = h('label', { class: 'field-label' }, 'Speakers', spkSel);
   spkRow.hidden = !supports.sinkId();
   const settingsPop = h('div', { class: 'call-pop settings-pop', id: 'settingsPop', hidden: true, role: 'dialog', 'aria-label': 'Audio and video settings' },
@@ -57,12 +70,12 @@ function build() {
     h('label', { class: 'field-label' }, 'Camera', camSel),
     spkRow,
     h('label', { class: 'field-label' }, 'Volume of others', vol),
-    h('div', { class: 'diag-box' }, h('strong', { class: 'small' }, 'Trouble hearing someone?'), diag, fixBtn),
+    h('div', { class: 'diag-box' }, h('strong', { class: 'small' }, 'Trouble hearing someone?'), diag, fixBtn, testBtn, testOut),
     h('p', { class: 'muted small' }, 'Tip: wear headphones to avoid echo, especially when you share your screen with sound.'));
 
   const sound = h('button', { class: 'sound-banner', type: 'button', hidden: true, onClick: () => enableSound() }, icon('volume', 18), 'Tap to hear everyone');
   const dock = h('div', { id: 'callDock', class: 'call-dock', hidden: true, role: 'toolbar', 'aria-label': 'Call controls' },
-    sound, h('div', { class: 'dock-row' }, mic, cam, screen, react, board, gear), reactPop, settingsPop);
+    sound, h('div', { class: 'dock-row' }, mic, cam, screen, react, board, games, gear), reactPop, settingsPop);
 
   const count = h('span', null, 'In call');
   const minBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide video tiles', title: 'Hide / show', onClick: () => setStageMin(!minimized) }, icon('chevronUp', 18));
@@ -96,7 +109,7 @@ function build() {
 
   const layer = h('div', { id: 'reactLayer', class: 'react-layer', 'aria-hidden': 'true' });
   document.body.append(dock, stage, focus, banner, layer);
-  ui = { mic, cam, screen, react, board, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, fRes, fTabs, zoomLbl, minBtn, banner, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol, diag };
+  ui = { mic, cam, screen, react, board, games, gamesDot, gear, unseen, dock, stage, list, count, focus, fVideo, fTitle, fRes, fTabs, zoomLbl, minBtn, banner, layer, reactPop, settingsPop, micSel, camSel, spkSel, meter, sound, vol, diag };
 
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.call-pop, #btnReact, #btnCallSettings')) closePops(); }, true);
   window.addEventListener('keydown', (e) => {
@@ -159,6 +172,9 @@ function paintDock() {
   ui.board.classList.toggle('on', boardOpen());
   ui.board.setAttribute('aria-pressed', String(boardOpen()));
   ui.unseen.hidden = boardUnseen() === 0 || boardOpen();
+  ui.games.classList.toggle('on', gamesOpen());
+  ui.games.setAttribute('aria-pressed', String(gamesOpen()));
+  ui.gamesDot.hidden = !gamesUnseen();
   ui.sound.hidden = !C.needsGesture;
 }
 
@@ -388,6 +404,7 @@ export function callKey(k) {
   if (k === 'v') { toggleMic(); return true; }
   if (k === 'c') { toggleCam(); return true; }
   if (k === 'b') { toggleBoard(); return true; }
+  if (k === 'g') { toggleGames(); return true; }
   return false;
 }
 export { openBoard, boardOpen };
@@ -395,6 +412,7 @@ export { openBoard, boardOpen };
 export function initCallUI() {
   initRtc();
   initBoard();
+  initGames();
   build();
   on('room:joined', () => { prevScreens = new Map(); dismissed.clear(); reconcile(); });
   on('room:left', () => { for (const t of tiles.values()) { t.video.srcObject = null; t.node.remove(); } tiles.clear(); dismissed.clear(); closePops(); closeFocus(); ui.banner.hidden = true; paintDock(); });
@@ -406,5 +424,6 @@ export function initCallUI() {
   on('room:react', floatReaction);
   on('board:state', paintDock);
   on('board:unseen', paintDock);
+  on('games:state', paintDock);
   paintDock();
 }

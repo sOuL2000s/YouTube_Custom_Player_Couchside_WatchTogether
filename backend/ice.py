@@ -113,7 +113,14 @@ def ice_servers(env=None, now=None, fetch=None):
     if stun:
         servers.append({"urls": stun})
 
-    relays = _from_provider("cloudflare", env, fetch, now) or _from_provider("metered", env, fetch, now)
+    provider = None
+    relays = _from_provider("cloudflare", env, fetch, now)
+    if relays:
+        provider = "cloudflare"
+    else:
+        relays = _from_provider("metered", env, fetch, now)
+        if relays:
+            provider = "metered"
     turn = [u for u in _urls(env.get("TURN_URLS", "")) if u.startswith(("turn:", "turns:"))]
     if turn and not relays:
         secret = env.get("TURN_SECRET", "").strip()
@@ -122,7 +129,12 @@ def ice_servers(env=None, now=None, fetch=None):
             username = str(int(now) + ttl)
             credential = base64.b64encode(hmac.new(secret.encode(), username.encode(), hashlib.sha1).digest()).decode()
             relays = [{"urls": turn, "username": username, "credential": credential}]
+            provider = "coturn"
         elif env.get("TURN_USERNAME") and env.get("TURN_CREDENTIAL"):
             relays = [{"urls": turn, "username": env["TURN_USERNAME"], "credential": env["TURN_CREDENTIAL"]}]
+            provider = "static"
     servers.extend(relays)
-    return {"iceServers": servers, "relay": any("username" in s for s in servers)}
+    out = {"iceServers": servers, "relay": any("username" in s for s in servers), "provider": provider}
+    # does the relay also listen on 443 over TLS? Only that survives the strictest school / office firewalls.
+    out["relay_tls443"] = any(u.startswith("turns:") and (":443" in u) for s in relays for u in s["urls"])
+    return out

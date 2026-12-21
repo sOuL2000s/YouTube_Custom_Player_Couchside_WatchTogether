@@ -21,6 +21,7 @@ A small, dependency-light API (only ``yt-dlp``) that powers the frontend:
     GET /api/feed?channels=UC..,UC.. latest uploads of many channels (public RSS)
     GET /api/music/search | home | new | artist | songs | album | playlist   YouTube Music catalogue (see ytmusic.py)
     POST /api/foryou                 personalised feed from a taste summary (see recommend.py)
+    GET /api/link/convert?u=&offset=&limit=   a Spotify link as YouTube Music songs, paged (spotify_convert.py)
     GET /api/room/ice                STUN/TURN servers for voice, video and screen sharing (WebRTC)
 
     Torrent mode (see torrent_api.py / torrent_search.py; the torrents themselves run in the browser, nothing is stored here):
@@ -73,6 +74,9 @@ envfile.load()                         # optional .env next to the project (real
 
 import feed as feed_mod
 import ice as ice_mod
+import voice as voice_mod
+import spotify_convert
+import links as links_mod
 import lyrics as lyrics_mod
 import ytmusic
 import recommend as recommend_mod
@@ -1532,9 +1536,44 @@ def _warm_one(tid):
     return data
 
 
+def api_link_resolve(p):
+    """What is this link? Title, thumbnail, provider and whether a page may be shown inside the player (see backend/links.py)."""
+    if not links_mod.rate_ok(p.get("_ip", "?")):
+        raise ApiError(429, "slow_down", "Too many link lookups. Wait a moment.")
+    try:
+        return links_mod.resolve(p.get("url", ""))
+    except links_mod.LinkError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+
+
+def api_link_convert(p):
+    """A pasted Spotify track / album / playlist as the same songs on YouTube Music, one page at a time (see backend/spotify_convert.py)."""
+    if not links_mod.rate_ok("convert:" + p.get("_ip", "?"), per_minute=40):
+        raise ApiError(429, "slow_down", "Too many conversions. Wait a moment.")
+    try:
+        return spotify_convert.convert(p.get("u", ""), p.get("offset", 0), p.get("limit", 10), MUSIC_REGION)
+    except spotify_convert.ConvertError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+
+
+def api_game_lichess(b):
+    """A fresh open game on lichess.org for two friends (white link, black link). No account or token involved."""
+    if not links_mod.rate_ok("lichess:" + b.get("_ip", "?"), per_minute=6):
+        raise ApiError(429, "slow_down", "Too many games started. Wait a minute.")
+    try:
+        return links_mod.lichess_challenge(b.get("minutes", 10), b.get("increment", 0))
+    except links_mod.LinkError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+    except (TypeError, ValueError):
+        raise ApiError(400, "bad_clock", "That time control is not valid.")
+
+
 def api_room_ice(_p):
-    """STUN/TURN servers for voice, video and screen sharing (see backend/ice.py)."""
-    return ice_mod.ice_servers()
+    """STUN/TURN servers for voice, video and screen sharing (see backend/ice.py) and which voice engine is active (voice.py)."""
+    out = ice_mod.ice_servers()
+    v = voice_mod.config()
+    out["voice"] = {"engine": v["engine"], "problem": v["problem"]}
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1844,6 +1883,8 @@ def api_foryou(body):
 
 ROUTES = {
     "/api/room/ice": api_room_ice,
+    "/api/link/convert": api_link_convert,
+    "/api/link/resolve": api_link_resolve,
     "/api/music/status": api_music_status, "/api/music/lyrics": api_music_lyrics, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
     "/api/music/new": _music(api_music_new), "/api/music/artist": api_music_artist, "/api/music/songs": api_music_artist_songs,
     "/api/music/album": api_music_album, "/api/music/playlist": api_music_playlist, "/api/music/radio": api_music_radio,
@@ -1882,6 +1923,8 @@ POST_ROUTES = {
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
     "/api/room/leave": lambda b: ROOMS.leave(b),
+    "/api/room/voice": lambda b: ROOMS.voice(b),
+    "/api/game/lichess": api_game_lichess,
     "/api/foryou": api_foryou, "/api/music/foryou": api_music_foryou,
 }
 
@@ -1952,6 +1995,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         try:
             body = self._read_json()
+            body["_ip"] = self._client_ip()
             self._json(handler(body))
         except (ApiError, RoomError, torrent_api.TorrentApiError) as exc:
             self._json(exc.payload(), exc.status)
@@ -1960,6 +2004,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as exc:
             print(f"[error] POST {parts.path}: {type(exc).__name__}: {exc}")
             self._json({"error": "Internal server error", "code": "internal"}, 500)
+
+    def _client_ip(self):
+        """The visitor's address (behind Render's proxy it is the first X-Forwarded-For entry); only used for rate limits."""
+        fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return (fwd or self.client_address[0] or "?")[:64]
 
     def _read_json(self):
         """JSON body, sent as text/plain by the browser so that no CORS preflight is needed."""
@@ -2037,6 +2086,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json({"error": "Unknown endpoint", "code": "not_found"}, 404)
             return
         params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query, keep_blank_values=True).items()}
+        params["_ip"] = self._client_ip()
         try:
             self._json(handler(params))
         except (ApiError, RoomError, torrent_api.TorrentApiError) as exc:

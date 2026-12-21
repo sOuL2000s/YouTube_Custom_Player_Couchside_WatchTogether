@@ -137,6 +137,7 @@ export const routes = {
   home: () => '/',
   watch: ({ id, list, index, t, short } = {}) => `/watch${qsOf({ v: id, list, index, t: t ? Math.floor(t) : null, short })}`,
   link: (p) => `/link${qsOf({ v: p.id, list: p.list, index: p.index, t: p.start, e: p.end, short: p.short, clip: p.clip })}`,
+  play: (url, id) => `/play${qsOf({ u: url, id })}`,
   results: (q, extra = {}) => `/results${qsOf({ q, ...extra })}`,
   playlist: (list, extra = {}) => `/playlist${qsOf({ list, ...extra })}`,
   channel: (ref, tab) => `/channel/${enc(ref)}${tab && tab !== 'videos' ? `/${tab}` : ''}`,

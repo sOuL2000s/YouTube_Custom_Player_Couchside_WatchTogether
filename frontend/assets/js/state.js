@@ -37,7 +37,7 @@ export function normItem(x) {
     channel_id: x.channel_id || null,
     channel_handle: x.channel_handle || null,
     duration: x.duration ?? null,
-    thumbnail: x.thumbnail || (x.kind === 'torrent' ? '' : thumbFor(id)),
+    thumbnail: x.thumbnail || (x.kind === 'torrent' || x.kind === 'link' ? '' : thumbFor(id)),
     view_count: x.view_count ?? null,
     timestamp: x.timestamp ?? null,
     live_status: x.live_status || null,
@@ -51,14 +51,16 @@ export function normItem(x) {
     music: !!x.music,                       // a song from YouTube Music (square cover art, artist / album links)
     artistId: x.artist_id || x.artistId || null,
     album: x.album || null,
+    link: x.link && typeof x.link.url === 'string' && x.link.provider ? { provider: x.link.provider, url: x.link.url, ref: x.link.ref || '', kind: x.link.kind || 'page', ...(x.link.embeddable != null ? { embeddable: !!x.link.embeddable } : {}) } : null,
     torrent: x.torrent && x.torrent.magnet ? { hash: x.torrent.hash, file: x.torrent.file, magnet: x.torrent.magnet, name: x.torrent.name || '', size: x.torrent.size || 0 } : null,
   };
 }
 
+export const isLink = (it) => !!it && it.kind === 'link' && !!it.link;
 export const isTorrent = (it) => !!it && (it.kind === 'torrent' || (typeof it.id === 'string' && it.id.startsWith('bt') && !!it.torrent));
 
 const slim = (it) => ({
-  kind: it.kind === 'torrent' ? it.kind : undefined, torrent: it.torrent || undefined,
+  kind: it.kind === 'torrent' || it.kind === 'link' ? it.kind : undefined, torrent: it.torrent || undefined, link: it.link || undefined,
   music: it.music || undefined, artistId: it.artistId || undefined, album: it.album || undefined,
   id: it.id, title: it.title, channel: it.channel, channel_id: it.channel_id, channel_handle: it.channel_handle,
   duration: it.duration, thumbnail: it.thumbnail, live_status: it.live_status, is_short: it.is_short,

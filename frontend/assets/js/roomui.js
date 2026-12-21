@@ -20,6 +20,23 @@ let built = false;
 const isPhone = () => window.matchMedia('(max-width: 700px)').matches;
 const drawer = () => $('#roomDrawer');
 const drawerOpen = () => !drawer().hidden;
+/** Chat text with https links made clickable. Built from text nodes and anchors only, so nothing typed can become markup. */
+function linkify(text) {
+  const out = [];
+  let last = 0;
+  for (const mt of String(text).matchAll(/https:\/\/[^\s<>"']{3,300}/g)) {
+    let url = mt[0].replace(/[.,;:!?)\]]+$/, '');
+    let ok = false;
+    try { const u = new URL(url); ok = u.protocol === 'https:' && !u.username && !u.password; } catch { /* not a link */ }
+    if (!ok) continue;
+    if (mt.index > last) out.push(text.slice(last, mt.index));
+    out.push(h('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow', class: 'chat-link' }, url));
+    last = mt.index + url.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
 const announce = (text) => { const el = $('#liveAnnounce'); if (el) el.textContent = text; };
 
 // -------------------------------------------------------------------- init --
@@ -250,7 +267,7 @@ function appendChat(m, silent = false) {
   const mine = m.mid === R.mid;
   list.append(h('div', { class: `chat-msg${mine ? ' mine' : ''}` },
     h('div', { class: 'chat-head' }, h('strong', { style: `color:hsl(${m.hue} 70% 62%)` }, mine ? 'You' : m.name), h('span', { class: 'muted small' }, clock(m.at))),
-    h('div', { class: 'chat-text' }, m.text)));               // text node: whatever people type can never become markup
+    h('div', { class: 'chat-text' }, ...linkify(m.text))));               // text node: whatever people type can never become markup
   if (stick || mine) list.scrollTop = list.scrollHeight;
   if (!silent && !drawerOpen() && !mine) { unread++; paintButton(); toast(`${m.name}: ${m.text.slice(0, 80)}`, { timeout: 3500, action: { label: 'Open', onClick: openDrawer } }); }
 }

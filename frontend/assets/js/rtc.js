@@ -11,7 +11,8 @@
 // * No DOM rendering in here except the hidden <audio> elements that actually play what others say; callui.js
 //   draws everything people see.
 import { emit, on } from './state.js';
-import { R, sendRtc, sendMedia, iceServers, iceHasRelay, memberName } from './room.js';
+import { R, sendRtc, sendMedia, iceServers, iceHasRelay, iceInfo, memberName, voiceEngine, voiceProblem } from './room.js';
+import { createSfu } from './sfu.js';
 import { store } from './util.js';
 import { toast } from './toast.js';
 
@@ -35,6 +36,21 @@ const relayOnly = new Set();     // members I connect to through the TURN relay 
 const warned = new Set();        // members I have already explained a failed connection for
 let audioCtx = null;
 
+// ---- LiveKit engine (see sfu.js): chosen by the server for the whole room, never per person
+let sfuEngine = null;
+const useSfu = () => voiceEngine() === 'livekit';
+function sfu() {
+  if (!sfuEngine) {
+    sfuEngine = createSfu({
+      changed: () => changed(),
+      audioIn: (mid, stream, screen) => { attachAudio(mid, stream); watchLevel(mid, stream, { screen }); },
+      audioOut: (mid) => { for (const [key, el] of [...audioEls]) if (key.startsWith(`${mid}|`)) { el.srcObject = null; el.remove(); audioEls.delete(key); } unwatchLevel(`${mid}|`); C.speaking.delete(mid); },
+      notify: (text) => toast(text, { timeout: 4500 }),
+    });
+  }
+  return sfuEngine;
+}
+
 export const supports = {
   media: () => !!navigator.mediaDevices?.getUserMedia,
   screen: () => !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/i.test(navigator.userAgent),
@@ -51,6 +67,7 @@ const announce = () => sendMedia(myMedia());
 
 /** Every remote member's streams, newest information first: { camStream, screenStream } by member id. */
 export function remoteStreams(mid) {
+  if (useSfu()) return sfu().remote(mid);
   const p = peers.get(mid);
   const media = R.members.find((x) => x.mid === mid)?.media || {};
   const out = { camStream: null, screenStream: null };
@@ -67,7 +84,7 @@ export function remoteStreams(mid) {
   return out;
 }
 export const localStreams = () => ({ camStream: local.camStream, screenStream: local.screenStream });
-export const peerState = (mid) => peers.get(mid)?.pc.connectionState || 'none';
+export const peerState = (mid) => (useSfu() ? sfu().info(mid).state : peers.get(mid)?.pc.connectionState || 'none');
 
 // -------------------------------------------------------------- errors ------
 function explain(err, what) {
@@ -139,6 +156,7 @@ function ensureCamStream() {
 export async function startMic() {
   if (C.mic) return true;
   if (!R.code) return false;
+  await iceServers();
   if (!supports.media()) { toast(explain(null, 'mic'), { timeout: 6000 }); return false; }
   try {
     resumeAudio();
@@ -174,6 +192,7 @@ export async function stopMic() {
 export async function startCam() {
   if (C.cam) return true;
   if (!R.code) return false;
+  await iceServers();
   if (!supports.media()) { toast(explain(null, 'cam'), { timeout: 6000 }); return false; }
   try {
     const s = await getMedia('video');
@@ -206,6 +225,7 @@ export async function stopCam() {
 export async function startScreen() {
   if (C.screen) return true;
   if (!R.code) return false;
+  await iceServers();
   if (!supports.screen()) { toast('Screen sharing is not available in this browser. Try Chrome, Edge or Firefox on a computer.', { timeout: 6000 }); return false; }
   try {
     const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 }, cursor: 'always' }, audio: true });
@@ -268,6 +288,7 @@ class Peer {
 }
 
 function publish(kind, track, stream) {
+  if (useSfu()) { sfu().publish(kind, track); return; }
   for (const p of peers.values()) addTrackTo(p, kind, track, stream);
   connectEveryone();                       // idempotent: reaches the members I am not connected to yet
   tune();
@@ -282,6 +303,7 @@ function addTrackTo(p, kind, track, stream) {
 }
 
 function unpublish(kind, remove = false) {
+  if (useSfu()) { sfu().unpublish(kind); return; }
   for (const p of peers.values()) {
     const s = p.senders[kind];
     if (!s) continue;
@@ -295,6 +317,7 @@ function unpublish(kind, remove = false) {
 
 /** Start connections to everyone in the room (only called once somebody has something to send). */
 function connectEveryone() {
+  if (useSfu()) return;
   for (const m of R.members) if (m.mid !== R.mid && m.online) ensurePeer(m.mid);
 }
 
@@ -630,6 +653,7 @@ export function enableSound() {
 export async function reconnectAudio() {
   if (!R.code) return;
   enableSound();
+  if (useSfu()) { await sfu().restart(); toast('Reconnecting audio…', { timeout: 2500 }); return; }
   warned.clear();
   const mids = new Set([...peers.keys()]);
   for (const m of R.members) if (m.mid !== R.mid && m.online && (m.media?.mic || m.media?.cam || m.media?.screen)) mids.add(m.mid);
@@ -638,8 +662,77 @@ export async function reconnectAudio() {
   toast('Reconnecting audio…', { timeout: 2500 });
 }
 
+// ---------------------------------------------------------- connection test --
+function gather(config, want, ms = 6500) {
+  return new Promise((resolve) => {
+    const types = new Set();
+    const errors = [];
+    let pc, done = false, timer;
+    const finish = () => { if (done) return; done = true; clearTimeout(timer); try { pc.close(); } catch { /* ignore */ } resolve({ types, errors }); };
+    try { pc = new RTCPeerConnection(config); } catch (err) { resolve({ types, errors: [err.message] }); return; }
+    pc.createDataChannel('t');
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return finish();
+      const m = / typ (\w+)/.exec(e.candidate.candidate);
+      if (m) { types.add(m[1]); if (m[1] === want) finish(); }
+    };
+    pc.onicecandidateerror = (e) => { errors.push(`${e.errorCode || ''} ${e.errorText || ''}`.trim()); };
+    timer = setTimeout(finish, ms);
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
+  });
+}
+
+/**
+ * "Test my connection": finds out, in a few seconds, whether THIS network can make calls work. Returns lines of
+ * { ok, text }. With LiveKit it checks that the call server is reachable; with peer-to-peer calls it checks that the
+ * network can find its public address (STUN) and, for every relay address the server hands out, that a relay really
+ * answers (TURN over UDP, TCP and TLS on 443).
+ */
+export async function connectionTest() {
+  const out = [];
+  await iceServers();
+  const info = iceInfo();
+  if (useSfu()) {
+    try {
+      const r = await sfu().test();
+      out.push({ ok: true, text: r.already ? 'Connected to the call server. Voice goes through a relay, so strict networks are fine.' : `The call server answered in ${r.ms} ms. Voice goes through a relay, so strict networks are fine.` });
+    } catch (err) {
+      out.push({ ok: false, text: `Could not reach the call server: ${err?.message || 'unknown error'}. If this keeps happening, the site owner should check LIVEKIT_URL / key / secret.` });
+    }
+    return out;
+  }
+  if (voiceProblem()) out.push({ ok: false, text: voiceProblem() });
+  if (!window.RTCPeerConnection) return [{ ok: false, text: 'This browser cannot make calls (no WebRTC).' }];
+  const stunUrls = info.servers.filter((s) => !s.username).flatMap((s) => [].concat(s.urls));
+  const direct = await gather({ iceServers: [{ urls: stunUrls }] }, 'srflx', 5000);
+  out.push(direct.types.has('srflx')
+    ? { ok: true, text: 'Your network can find its public address (STUN works). Direct calls are possible between many networks.' }
+    : { ok: false, text: 'STUN is blocked or unreachable on this network, so direct calls will not work here. A relay is needed.' });
+  const relays = info.servers.filter((s) => s.username);
+  if (!relays.length) {
+    out.push({ ok: false, text: 'The server has no TURN relay or LiveKit set up. People on strict networks (school, office, many mobile carriers) will see each other but not hear each other. Fix: add LiveKit or a TURN relay (see the README).' });
+    return out;
+  }
+  let anyRelay = false;
+  for (const srv of relays) {
+    for (const url of [].concat(srv.urls)) {
+      const label = url.startsWith('turns:') ? 'TLS' : /transport=tcp/.test(url) ? 'TCP' : 'UDP';
+      const port = /:(\d+)/.exec(url)?.[1] || '';
+      const r = await gather({ iceServers: [{ urls: [url], username: srv.username, credential: srv.credential }], iceTransportPolicy: 'relay' }, 'relay', 6500);
+      const ok = r.types.has('relay');
+      anyRelay = anyRelay || ok;
+      out.push({ ok, text: `Relay ${label}${port ? ` :${port}` : ''}: ${ok ? 'works' : `no answer${r.errors[0] ? ` (${r.errors[0]})` : ''}`}` });
+    }
+  }
+  out.push(anyRelay
+    ? { ok: true, text: 'A relay answered, so calls will work on this network even when a direct path is blocked.' }
+    : { ok: false, text: 'None of the relay addresses answered from this network. The relay login may be wrong or expired, or this network blocks relays. Try LiveKit (see the README).' });
+  return out;
+}
+
 /** What the call UI shows about one person: connection, path, and whether their voice is really arriving. */
 export function peerInfo(mid) {
+  if (useSfu()) return sfu().info(mid);
   const p = peers.get(mid);
   return p ? { state: p.pc.connectionState, path: p.path, hearing: p.hearing, relayOnly: relayOnly.has(mid) } : null;
 }
@@ -659,7 +752,7 @@ function resumeAudio() {
   } catch { /* no WebAudio: no speaking indicators, everything else works */ }
 }
 
-function watchLevel(key, stream) {
+function watchLevel(key, stream, opts = {}) {
   resumeAudio();
   const mid = key === 'me' ? R.mid : key;
   const id = key === 'me' ? 'me' : `${key}|${stream.id}`;
@@ -669,7 +762,7 @@ function watchLevel(key, stream) {
     const analyser = audioCtx.createAnalyser();
     analyser.fftSize = 512;
     src.connect(analyser);
-    watchers.set(id, { analyser, src, buf: new Uint8Array(analyser.fftSize), mid, sid: stream.id, on: false, hold: 0, self: key === 'me' });
+    watchers.set(id, { analyser, src, buf: new Uint8Array(analyser.fftSize), mid, sid: stream.id, on: false, hold: 0, self: key === 'me', screen: !!opts.screen });
     if (!polls.timer) polls.timer = setInterval(pollLevels, 140);
   } catch { /* ignore */ }
 }
@@ -696,7 +789,7 @@ function pollLevels() {
     if (w.self) C.level = Math.min(1, rms * 4);
     if (rms > 0.025) w.hold = now + 450;
     // sound that comes from a shared screen (a movie, a video call...) is not "somebody talking"
-    const shared = !w.self && R.members.find((x) => x.mid === w.mid)?.media?.screenSid === w.sid;
+    const shared = !w.self && (w.screen || R.members.find((x) => x.mid === w.mid)?.media?.screenSid === w.sid);
     const talking = !shared && now < w.hold;
     if (talking !== w.on) {
       w.on = talking;
@@ -710,6 +803,13 @@ function pollLevels() {
 
 // ------------------------------------------------------------- lifecycle ----
 function syncRoster() {
+  if (useSfu()) {
+    sfu().ensureListening();
+    const mine = R.members.find((m) => m.mid === R.mid)?.media;
+    if (mine && (!!mine.mic !== C.mic || !!mine.cam !== C.cam || !!mine.screen !== C.screen)) announce();
+    changed();
+    return;
+  }
   const here = new Set(R.members.map((m) => m.mid));
   for (const mid of [...peers.keys()]) if (!here.has(mid)) closePeer(mid);
   // somebody new arrived while I am publishing: connect to them
@@ -730,6 +830,7 @@ function teardown() {
   audioEls.forEach((el) => { el.srcObject = null; el.remove(); });
   audioEls.clear();
   relayOnly.clear(); warned.clear();
+  if (sfuEngine) sfuEngine.close();
   changed();
 }
 
@@ -738,6 +839,7 @@ export function initRtc() {
   if (wired) return;
   wired = true;
   on('room:rtc', onSignal);
+  on('room:joined', () => { iceServers().then(() => { if (useSfu()) sfu().ensureListening(); }); });
   on('room:members', syncRoster);
   on('room:left', teardown);
   setInterval(measure, 3000);

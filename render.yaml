@@ -23,6 +23,8 @@ services:
     #   STUN_URLS       - override the default public STUN servers. See README ("Optional: TURN relay").
     #   CLOUDFLARE_TURN_KEY_ID + CLOUDFLARE_TURN_API_TOKEN, or METERED_DOMAIN + METERED_API_KEY - hosted TURN with a free tier:
     #                     the easiest way to make voice work between friends on mobile data / strict home networks.
+    #   LIVEKIT_URL (wss://<project>.livekit.cloud) + LIVEKIT_API_KEY + LIVEKIT_API_SECRET - call through a LiveKit server instead of
+    #                     peer-to-peer: the most reliable fix for "can't hear each other". VOICE_ENGINE=auto|mesh|livekit, LIVEKIT_TOKEN_TTL.
     #   MUSIC_REGION    - two-letter country for YouTube Music results (default US, e.g. IN).
 
   - type: web

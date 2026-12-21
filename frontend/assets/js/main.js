@@ -16,6 +16,7 @@ import { initBackground } from './bg.js';
 import { initRoomUI, openRoomDialog, closeDrawer as closeRoomDrawer } from './roomui.js';
 import { initCallUI, callKey } from './callui.js';
 import { closeMenu } from './ui.js';
+import { openLinkDialog } from './links.js';
 import { initTaste } from './taste.js';
 import { initLyricsUI } from './lyricsui.js';
 
@@ -52,7 +53,7 @@ function renderRoute(r) {
   closeMenu();
   cleanup?.();
   cleanup = null;
-  const watching = r.name === 'watch' || (r.name === 'torrents' && r.segs[1] === 'watch') ; // a torrent player page behaves like a watch page
+  const watching = r.name === 'watch' || r.name === 'play' || (r.name === 'torrents' && r.segs[1] === 'watch') ; // a torrent player page behaves like a watch page
   S.ui.route = watching ? 'watch' : r.name;
   if (watching) S.ui.pip = false;                    // opening a watch page always shows the full player
   else { S.ui.pip = !!(S.current?.id || S.native); S.ui.lastPage = r.path || '/'; }   // where the miniplayer sends you back to
@@ -130,6 +131,7 @@ function init() {
   $$('.nav-item').forEach((a) => a.addEventListener('click', () => document.body.classList.remove('sidebar-open')));
   $('#navQueue').addEventListener('click', (e) => { e.preventDefault(); toggleQueue(true); });
   $('#btnHelp').addEventListener('click', showHelp);
+  $('#btnLink').addEventListener('click', () => openLinkDialog());
   $('#navHelp').addEventListener('click', () => { document.body.classList.remove('sidebar-open'); showHelp(); });
   $('#navTheme').addEventListener('click', () => { saveSettings({ theme: S.settings.theme === 'dark' ? 'light' : 'dark' }); applyTheme(); });
   $('#navBackup').addEventListener('click', () => { document.body.classList.remove('sidebar-open'); openBackupDialog(); });
@@ -198,7 +200,7 @@ function onKey(e) {
     s: () => saveSettings({ shuffle: !S.settings.shuffle }),
     r: () => saveSettings({ loop: { off: 'all', all: 'one', one: 'off' }[S.settings.loop] || 'off' }),
     w: () => openRoomDialog(),
-    v: () => callKey('v'), c: () => callKey('c'), b: () => callKey('b'),
+    v: () => callKey('v'), c: () => callKey('c'), b: () => callKey('b'), g: () => callKey('g'), u: () => openLinkDialog(),
     '<': () => stepRate(-1), '>': () => stepRate(1),
   };
   const fn = acts[k];
@@ -223,7 +225,7 @@ function stepRate(dir) {
 const KEYS = [
   ['/', 'Focus search'], ['k / Space', 'Play / pause'], ['j / l', 'Back / forward 10 s'], ['← / →', 'Back / forward 5 s'],
   ['↑ / ↓', 'Volume'], ['m', 'Mute'], ['f', 'Fullscreen'], ['i', 'Miniplayer on / off'], ['t', 'Theater mode'], ['0–9', 'Jump to 0–90 %'],
-  ['Shift+N / Shift+P', 'Next / previous'], ['q', 'Queue'], ['s', 'Shuffle'], ['r', 'Cycle loop'], ['< / >', 'Playback speed'], ['w', 'Watch together room'], ['v', 'Microphone on / off (in a room)'], ['c', 'Camera on / off (in a room)'], ['b', 'Whiteboard (in a room)'], ['?', 'This help'],
+  ['Shift+N / Shift+P', 'Next / previous'], ['q', 'Queue'], ['s', 'Shuffle'], ['r', 'Cycle loop'], ['< / >', 'Playback speed'], ['w', 'Watch together room'], ['v', 'Microphone on / off (in a room)'], ['c', 'Camera on / off (in a room)'], ['b', 'Whiteboard (in a room)'], ['g', 'Games: chess, Connect Four… (in a room)'], ['u', 'Play a link: Spotify, SoundCloud, Vimeo, Twitch, any page'], ['?', 'This help'],
 ];
 function showHelp() {
   const m = $('#modal');

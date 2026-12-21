@@ -160,18 +160,20 @@ class MatchTests(unittest.TestCase):
 
 
 class RoomItemTests(unittest.TestCase):
+    """Spotify items travel through rooms as generic links (kind "link"), see links.py."""
+
     def test_spotify_items_are_cleaned(self):
-        it = rooms.sanitize_item({"kind": "spotify", "id": f"sp_track_{TID}", "title": "T" * 500, "thumbnail": "https://evil.example/x.png",
-                                  "spotify": {"artists": ["A", "B"], "type": "<script>"}})
-        self.assertEqual(it["kind"], "spotify")
+        it = rooms.sanitize_item({"kind": "link", "title": "T" * 500, "thumbnail": "https://evil.example/x.png",
+                                  "link": {"provider": "web", "url": f"https://open.spotify.com/track/{TID}?si=zzz"}})
+        self.assertEqual(it["kind"], "link")
         self.assertIsNone(it["thumbnail"])
         self.assertLessEqual(len(it["title"]), 200)
-        self.assertEqual(it["spotify"]["type"], "track")                    # derived from the id, never taken from the client
-        self.assertEqual(it["spotify"]["artists"], ["A", "B"])
+        self.assertEqual(it["link"]["provider"], "spotify")                 # derived from the URL, never taken from the client
+        self.assertEqual(it["link"]["ref"], f"track/{TID}")
 
-    def test_bad_ids_are_refused(self):
-        for bad in ("sp_track_short", "sp_other_" + TID, "sp_track_" + TID + "x", "../etc", 5, None):
-            self.assertIsNone(rooms.sanitize_item({"kind": "spotify", "id": bad}))
+    def test_bad_links_are_refused(self):
+        for bad in ("javascript:alert(1)", "../etc", "", 5, None):
+            self.assertIsNone(rooms.sanitize_item({"kind": "link", "link": {"url": bad}}))
 
 
 if __name__ == "__main__":

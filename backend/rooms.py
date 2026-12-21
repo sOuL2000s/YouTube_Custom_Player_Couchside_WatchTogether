@@ -43,6 +43,10 @@ import threading
 import time
 import urllib.parse
 
+import games as games_mod
+import links as links_mod
+import voice as voice_mod
+
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"      # no 0/O/1/I - easy to read out loud
 CODE_LEN = 6
 CODE_RE = re.compile(r"^[A-Z0-9]{4,12}$")
@@ -168,6 +172,8 @@ def sanitize_item(raw):
     vid = raw.get("id")
     if raw.get("kind") == "torrent":
         return sanitize_torrent_item(raw)
+    if raw.get("kind") == "link":
+        return links_mod.sanitize_link_item(raw)
     if not isinstance(vid, str) or not VIDEO_ID_RE.match(vid):
         return None
     live = raw.get("live_status")
@@ -282,6 +288,7 @@ class Room:
         self.empty_since = None
         self.board = []                   # whiteboard strokes (see _ev_draw)
         self.board_points = 0
+        self.game = None                  # GameSession (see games.py) or None
 
     # ------------------------------------------------------------ helpers --
     def position(self, at_ms=None):
@@ -309,6 +316,7 @@ class Room:
             "code": self.code, "you": mid, **self.members_payload(),
             "state": self.public_state(), "queue": list(self.queue),
             "chat": self.chat[-CHAT_SNAPSHOT:], "now": now_ms(), "board": list(self.board),
+            "game": self.game_public(),
         }
 
     def broadcast(self, event, data):
@@ -385,6 +393,7 @@ class Room:
                 except queue.Full:
                     pass
             m.streams = []
+            self._game_member_left(mid)
             if not self.members:
                 self.host = None
                 self.empty_since = time.time()
@@ -733,6 +742,76 @@ class Room:
             return {"ok": True}
         raise RoomError(400, "bad_draw", "Unknown drawing operation.")
 
+    # ----------------------------------------------------------------- games --
+    def game_public(self):
+        if self.game is None:
+            return None
+        names = {x.mid: x.name for x in self.members.values()}
+        return self.game.public(names)
+
+    def _game_push(self):
+        self.broadcast("game", {"game": self.game_public()})
+
+    def _game_member_left(self, mid):
+        g = self.game
+        if g is None or g.seat_of(mid) is None:
+            return
+        if g.status() == "playing":                       # walking out of a running game is a resignation
+            try:
+                g.resign(mid)
+            except games_mod.GameError:
+                pass
+        g.stand(mid)
+        if not any(g.seats) and g.status() != "playing":
+            self.game = None
+        if self.members:
+            self._game_push()
+
+    def _ev_game(self, m, ev):
+        op = ev.get("op")
+        g = self.game
+        try:
+            if op == "start":
+                kind = ev.get("kind")
+                if kind not in games_mod.KINDS:
+                    raise games_mod.GameError("bad_game", "Unknown game.")
+                if g is not None and g.status() == "playing" and g.seat_of(m.mid) is None:
+                    raise games_mod.GameError("busy", "A game is in progress. Wait until it ends.")
+                self.game = games_mod.GameSession(kind)
+                self.game.sit(m.mid, 0)
+                self.notice(f"{m.name} started {games_mod.TITLES[kind]}")
+            elif g is None:
+                raise games_mod.GameError("no_game", "There is no game.")
+            elif op == "sit":
+                seat = ev.get("seat")
+                g.sit(m.mid, seat if seat in (0, 1) and not isinstance(seat, bool) else None)
+            elif op == "stand":
+                if g.status() == "playing" and g.seat_of(m.mid) is not None:
+                    raise games_mod.GameError("illegal", "Resign first if you want to leave the game.")
+                g.stand(m.mid)
+            elif op == "move":
+                g.move(m.mid, ev.get("move"))
+            elif op == "resign":
+                g.resign(m.mid)
+            elif op == "draw":
+                g.offer_draw(m.mid)
+            elif op == "draw_answer":
+                g.answer_draw(m.mid, bool(ev.get("accept")))
+            elif op == "rematch":
+                if g.status() != "over" or g.seat_of(m.mid) is None:
+                    raise games_mod.GameError("illegal", "The game is not over.")
+                self.game = g.rematch()
+            elif op == "close":
+                if g.status() == "playing":
+                    raise games_mod.GameError("illegal", "A game is in progress.")
+                self.game = None
+            else:
+                raise RoomError(400, "bad_game_op", "Unknown game operation.")
+        except games_mod.GameError as e:
+            return {"ok": False, "error": e.code, "message": e.message, "game": self.game_public()}
+        self._game_push()
+        return {"ok": True, "game": self.game_public()}
+
     def _ev_sync(self, m, ev):
         return {"ok": True, **self.snapshot(m.mid)}
 
@@ -744,10 +823,10 @@ _EVENTS = {
     "queue_move": Room._ev_queue_move, "queue_clear": Room._ev_queue_clear, "queue_unplay": Room._ev_queue_unplay,
     "chat": Room._ev_chat, "rename": Room._ev_rename, "host": Room._ev_host, "lock": Room._ev_lock,
     "sync": Room._ev_sync,
-    "media": Room._ev_media, "rtc": Room._ev_rtc, "react": Room._ev_react, "draw": Room._ev_draw,
+    "game": Room._ev_game, "media": Room._ev_media, "rtc": Room._ev_rtc, "react": Room._ev_react, "draw": Room._ev_draw,
 }
 # per-event flood buckets: (bucket name, events per second). Signalling and drawing are legitimately bursty.
-_BUCKETS = {"rtc": ("rtc", 400), "draw": ("draw", 200), "react": ("react", 10)}
+_BUCKETS = {"game": ("game", 12), "rtc": ("rtc", 400), "draw": ("draw", 200), "react": ("react", 10)}
 
 
 # --------------------------------------------------------------------------- #
@@ -845,7 +924,18 @@ class RoomManager:
             with room.lock:
                 room.locked = bool(rejoin.get("locked"))
                 self._seed_board(room, rejoin.get("board"))
+                self._seed_game(room, rejoin.get("game"))
         return room.snapshot(member.mid)
+
+    @staticmethod
+    def _seed_game(room, pub):
+        """After a server restart the first returning client hands back the game it still has on screen."""
+        if not isinstance(pub, dict) or room.game is not None:
+            return
+        try:
+            room.game = games_mod.GameSession.restore(pub, set(room.members))
+        except (games_mod.GameError, TypeError, ValueError, KeyError, AttributeError):
+            room.game = None
 
     @staticmethod
     def _seed_board(room, strokes):
@@ -899,6 +989,14 @@ class RoomManager:
     def event(self, body):
         room, member = self._room_and_member(body)
         return room.handle(member.mid, body)
+
+    def voice(self, body):
+        """LiveKit join token for a member (see voice.py). {engine: 'mesh'} when LiveKit is not configured."""
+        room, member = self._room_and_member(body)
+        tok = voice_mod.make_token(room.code, member.mid, member.name)
+        if tok is None:
+            return {"engine": "mesh"}
+        return {"engine": "livekit", **tok}
 
     def leave(self, body):
         try:
