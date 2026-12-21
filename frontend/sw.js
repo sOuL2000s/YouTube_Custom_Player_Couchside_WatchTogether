@@ -12,7 +12,7 @@
  *   Nothing is cached and nothing goes through a server.
  * - Bump VERSION to force every device to drop its old cache.
  */
-const VERSION = 'v4';
+const VERSION = 'v6';
 const CACHE = `couchside-${VERSION}`;
 const NETWORK_TIMEOUT = 3500;
 
@@ -23,7 +23,7 @@ const SHELL = [
   'assets/js/main.js', 'assets/js/util.js', 'assets/js/state.js', 'assets/js/router.js', 'assets/js/parse.js', 'assets/js/api.js',
   'assets/js/views.js', 'assets/js/ui.js', 'assets/js/player.js', 'assets/js/h5.js', 'assets/js/h5ctl.js', 'assets/js/controls.js',
   'assets/js/mini.js', 'assets/js/bg.js', 'assets/js/pwa.js', 'assets/js/search.js', 'assets/js/toast.js', 'assets/js/wakeup.js', 'assets/js/backup.js',
-  'assets/js/room.js', 'assets/js/games.js', 'assets/js/links.js', 'assets/js/extplayers.js', 'assets/js/sfu.js', 'assets/js/roomui.js', 'assets/js/callui.js', 'assets/js/rtc.js', 'assets/js/board.js',
+  'assets/js/room.js', 'assets/js/games.js', 'assets/js/partygames.js', 'assets/js/discover.js', 'assets/js/tengine.js', 'assets/js/links.js', 'assets/js/extplayers.js', 'assets/js/sfu.js', 'assets/js/roomui.js', 'assets/js/callui.js', 'assets/js/rtc.js', 'assets/js/board.js',
   'assets/js/music.js', 'assets/js/musicui.js', 'assets/js/musicfeed.js', 'assets/js/taste.js', 'assets/js/library.js',
   'assets/js/torrentui.js', 'assets/js/tapi.js', 'assets/js/btclient.js', 'assets/js/devdl.js', 'assets/js/spotify.js', 'assets/js/spotifyui.js',
   'assets/js/lyrics.js', 'assets/js/lyricsui.js',

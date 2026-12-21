@@ -56,8 +56,21 @@ function engineNotice() {
   } else if (!cap.persistent) {
     box.append(h('div', { class: 'bt-notice' }, 'This browser cannot keep torrent data on disk, so a torrent only lives in memory while this tab is open. Chrome, Edge and Firefox can keep it.'));
   }
-  T.status().then((st) => { if (st.needs_key && !T.hasKey()) box.prepend(keyBox()); }).catch(() => { /* the status is a nicety */ });
+  T.status().then((st) => {
+    if (st.needs_key && !T.hasKey()) box.prepend(keyBox());
+    if (st.engine?.available) box.append(engineChoice(st));
+  }).catch(() => { /* the status is a nicety */ });
   return box;
+}
+
+function engineChoice(st) {
+  const sel = h('select', { class: 'field slim', 'aria-label': 'Torrent engine', onChange: (e) => { T.setVia(e.target.value); toast('Saved. It applies to the next torrent you open.'); } },
+    h('option', { value: 'auto' }, 'Automatic: the server first, this browser if that finds nothing'),
+    h('option', { value: 'server' }, 'The server only (reaches normal BitTorrent peers)'),
+    h('option', { value: 'browser' }, 'This browser first, the server as a last resort'));
+  sel.value = T.via();
+  return h('div', { class: 'bt-notice' }, icon('download', 16), ' This server has its own torrent engine, which can reach the normal BitTorrent swarm (a browser alone cannot). Engine: ', sel,
+    st.engine.ffmpeg ? '' : h('span', { class: 'muted small' }, ' (no ffmpeg on the server: formats a browser cannot play will not be converted)'));
 }
 
 function keyBox() {
@@ -331,7 +344,7 @@ function transferRow(t) {
       t.total_size ? h('span', null, `${T.fmtBytes(t.done)} of ${T.fmtBytes(t.total_size)}`) : null,
       t.running ? h('span', null, `↓ ${T.fmtRate(t.down)}`) : null, t.running ? h('span', null, `↑ ${T.fmtRate(t.up)}`) : null,
       t.running ? h('span', null, `${t.peers} peer${t.peers === 1 ? '' : 's'}`) : null,
-      h('span', null, t.keep ? 'kept' : 'cache'), t.folder ? h('span', null, 'in your folder') : null),
+      t.where === 'server' ? h('span', null, 'on the server') : null, h('span', null, t.keep ? 'kept' : 'cache'), t.folder ? h('span', null, 'in your folder') : null),
     t.no_peers && !t.paused && t.state !== 'finished' ? h('div', { class: 'bt-hint' }, NO_PEERS_HINT) : null);
 }
 
@@ -400,8 +413,10 @@ function renderTransfers() {
     const hist = D.deviceHistory();
     histBox.replaceChildren(...(hist.length ? hist.slice(0, 30).map(deviceHistoryRow) : [h('p', { class: 'muted small' }, 'Finished downloads show up here.')]));
   };
-  const load = () => {
+  const load = async () => {
     const items = BT.list();
+    try { if ((await T.status()).engine?.available) items.push(...(await T.list()).items.filter((x) => x.where === 'server').map((x) => ({ ...x, running: true }))); } catch { /* server list is a bonus */ }
+    if (dead) return;
     box.replaceChildren(...(items.length ? items.map(transferRow) : [emptyState('download', 'Nothing on this device', 'Torrents you play or download show up here, with live progress, speed and peers.')]));
     if (!dead) timer = setTimeout(load, 1000);
   };
@@ -496,7 +511,9 @@ function renderDetails(hash, params = {}) {
     if (!last) return;
     const idx = [...picked];
     T.wantAll(hash, idx, true).catch(() => {});
-    const a = h('a', { href: await T.zipUrl(hash, idx.length === last.files.length ? [] : idx, last.name || 'torrent'), download: `${last.name || 'torrent'}.zip` });
+    let zipHref;
+    try { zipHref = await T.zipUrl(hash, idx.length === last.files.length ? [] : idx, last.name || 'torrent'); } catch (err) { toast(err.message); return; }
+    const a = h('a', { href: zipHref, download: `${last.name || 'torrent'}.zip` });
     document.body.append(a); a.click(); setTimeout(() => a.remove(), 1500);
     toast('Your browser is saving the .zip as the torrent downloads, so it can start before the torrent is finished.', { timeout: 6000 });
   };

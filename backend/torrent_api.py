@@ -81,7 +81,9 @@ def stun_urls():
 
 # ------------------------------------------------------------------ JSON --
 def api_status(_p):
-    return {"needs_key": bool(KEY), "sources": ts.source_list(), "trackers": trackers(), "stun": stun_urls(), "server_storage": False}
+    import torrent_server                                    # optional libtorrent engine: lazy, so this module stays import-light
+    return {"needs_key": bool(KEY), "sources": ts.source_list(), "trackers": trackers(), "stun": stun_urls(), "server_storage": False,
+            "engine": torrent_server.status()}
 
 
 @_wrap

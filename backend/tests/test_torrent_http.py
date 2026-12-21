@@ -20,6 +20,7 @@ import fake_ytdlp  # noqa: E402
 fake_ytdlp.install()
 import server  # noqa: E402
 import torrent_api  # noqa: E402
+import torrent_server  # noqa: E402
 import torrent_engine  # noqa: E402
 
 SEED_PORT = 46877
@@ -57,8 +58,8 @@ class TorrentHttpTests(unittest.TestCase):
         params.ti = ti
         params.save_path = cls.work
         cls.seeder.add_torrent(params)
-        torrent_api.ENGINE = torrent_engine.TorrentEngine(save_dir=os.path.join(cls.work, "dl"))
-        torrent_engine.ENGINE = torrent_api.ENGINE
+        torrent_server.ENGINE = torrent_engine.TorrentEngine(save_dir=os.path.join(cls.work, "dl"))
+        torrent_engine.ENGINE = torrent_server.ENGINE
         cls.httpd = server.ThreadedServer(("127.0.0.1", 0), server.Handler)
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
@@ -80,7 +81,7 @@ class TorrentHttpTests(unittest.TestCase):
             return e.code, dict(e.headers), e.read()
 
     def wait_ready(self):
-        entry = torrent_api.ENGINE.get(self.ih)
+        entry = torrent_server.ENGINE.get(self.ih)
         for _ in range(100):
             entry.handle.connect_peer(("127.0.0.1", SEED_PORT))
             st, _h, body = self.call(f"/api/torrent/info?id={self.ih}")
@@ -93,7 +94,7 @@ class TorrentHttpTests(unittest.TestCase):
     def test_full_flow(self):
         st, _h, body = self.call("/api/torrent/status")
         self.assertEqual(st, 200)
-        self.assertTrue(json.loads(body)["available"])
+        self.assertTrue(json.loads(body)["engine"]["available"])
         st, _h, body = self.call("/api/torrent/add", {"magnet": f"magnet:?xt=urn:btih:{self.ih}"})
         self.assertEqual(st, 200, body)
         self.assertEqual(json.loads(body)["id"], self.ih)
@@ -155,10 +156,11 @@ class TorrentHttpTests(unittest.TestCase):
         self.assertEqual(st, 200)
 
     def test_upload_torrent_file(self):
-        st, _h, body = self.call("/api/torrent/upload", raw=self.blob, headers={"Content-Type": "application/x-bittorrent"})
+        import base64
+        st, _h, body = self.call("/api/torrent/add", {"data": base64.b64encode(self.blob).decode()})
         self.assertEqual(st, 200, body)
         self.assertEqual(json.loads(body)["id"], self.ih)
-        st, _h, body = self.call("/api/torrent/upload", raw=b"not a torrent", headers={"Content-Type": "application/x-bittorrent"})
+        st, _h, body = self.call("/api/torrent/add", {"data": base64.b64encode(b"not a torrent").decode()})
         self.assertEqual(st, 400)
         self.call("/api/torrent/remove", {"id": self.ih})
 

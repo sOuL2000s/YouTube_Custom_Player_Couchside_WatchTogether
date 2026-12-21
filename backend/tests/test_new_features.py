@@ -373,11 +373,23 @@ class TorrentApiTests(unittest.TestCase):
         self.assertIs(r["server_storage"], False)
         self.assertTrue(all(u.startswith("stun") for u in r["stun"]))
 
-    def test_no_server_side_engine_left(self):
-        for path in ("/api/torrent/add", "/api/torrent/stream", "/api/torrent/upload", "/api/torrent/compat"):
-            self.assertNotIn(path, server.ROUTES)
-            self.assertNotIn(path, server.POST_ROUTES)
-        self.assertFalse(hasattr(torrent_api, "ENGINE"))
+    def test_server_engine_is_optional_and_separate(self):
+        import torrent_engine, torrent_server
+        self.assertFalse(hasattr(torrent_api, "ENGINE"))                 # the search/relay module stays engine-free
+        for path in ("/api/torrent/add", "/api/torrent/want", "/api/torrent/remove"):
+            self.assertIn(path, server.POST_ROUTES)
+        for path in ("/api/torrent/info", "/api/torrent/list"):
+            self.assertIn(path, server.ROUTES)
+        was = torrent_engine.AVAILABLE
+        torrent_engine.AVAILABLE = False
+        try:
+            with self.assertRaises(torrent_api.TorrentApiError) as c:
+                torrent_server.api_add({"magnet": "magnet:?xt=urn:btih:" + "a" * 40})
+            self.assertEqual((c.exception.status, c.exception.code), (501, "engine_off"))
+            self.assertFalse(torrent_server.status()["available"])
+            self.assertIn("engine", torrent_api.api_status({}))
+        finally:
+            torrent_engine.AVAILABLE = was
 
     def test_custom_trackers(self):
         os.environ["WEBTORRENT_TRACKERS"] = "wss://a.example, https://nope.example ,wss://b.example"

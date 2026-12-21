@@ -23,7 +23,7 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - **Lyrics in Music mode**: a **Song | Lyrics** switch on every song; time-synced lyrics that highlight and scroll with the music, tap a line to jump there
 - **Phone friendly**: bottom-sheet panels (tap outside, swipe down, X or Escape to close), no sideways scrolling
 - **Watch Together**: create or join a room and watch the same video in sync — play, pause, seek, speed, video changes, a shared queue, chat, host controls (lock/unlock, hand over host); the queue shows who added each video. No accounts, no limits on rooms or people
-- **Games in every room** (key `g`): chess, Connect Four, Tic-Tac-Toe and Reversi played on a shared board (server-checked rules, seats, resign / draw / rematch, series score), a one-tap **Lichess** game link for two players, a Chess.com launcher, and party-game links (skribbl.io, Gartic Phone, Codenames, playingcards.io). See "Games"
+- **Games in every room** (key `g`): chess, Connect Four, Tic-Tac-Toe, Reversi, Checkers, Dots and Boxes, plus **Ludo, Business and Snakes and Ladders** for up to 6 players, all played on a shared board (server-checked rules, seats, resign / draw / rematch, series score), a one-tap **Lichess** game link for two players, a Chess.com launcher, and party-game links (skribbl.io, Gartic Phone, Codenames, playingcards.io). See "Games"
 - **Play almost any link** (key `u`, or paste it in the search box): Spotify tracks / albums / playlists / podcasts, SoundCloud, Vimeo, Twitch, direct audio / video files and HLS streams, and any embeddable web page. They use the same player, queue and room sync as YouTube. See "Other links"
 - **Voice, camera and screen sharing** in every room (peer-to-peer WebRTC, or a **LiveKit** relay server for strict networks, see "LiveKit voice"), with speaking indicators, device pickers and a full-size view of anybody's shared screen
 - **Shared whiteboard** (pen, highlighter, eraser, line, arrow, rectangle, ellipse, text, colours, sizes, undo / redo, live cursors, save as PNG) and **emoji reactions**
@@ -112,6 +112,12 @@ Saving YouTube videos / songs to your device was removed: YouTube blocks datacen
 - **Torrents survive reloads and restarts.** Each torrent's list, progress and files are kept by your browser (or in the folder you chose), so a reload, a closed tab or a server restart changes nothing: the torrent is still there, complete, and plays offline.
 - **Backup & restore** (sidebar footer) saves history, saved items, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
 
+## Torrents: two engines with automatic fallback
+Every torrent is tried on the engines in this order, and the next one takes over when the first cannot open it or finds no peers in time:
+1. **The server engine** (`backend/torrent_server.py`, libtorrent). It joins the normal BitTorrent swarm (a browser cannot), downloads in playback order and streams over HTTP with seeking; formats a browser cannot play go through ffmpeg. It is on whenever `libtorrent` is installed (the Render build installs it from `requirements-optional.txt`) and `TORRENT_ENGINE` is not `off`. Limits: `TORRENT_MAX_GB`, `TORRENT_MAX_ACTIVE`, `TORRENT_IDLE_HOURS`; protect it with `TORRENT_KEY`. Render's free disk is small and temporary, so keep the limits low there.
+2. **This browser** (WebTorrent, below): WebRTC peers and web seeds only.
+Under **Transfers -> Engine** the person can choose *Automatic* (server first), *Server only*, or *This browser first* (server as the last resort). Magnet links may carry `x.pe=ip:port` peer hints; the server uses public addresses only (`TORRENT_ALLOW_LOCAL_PEERS=1` for a seedbox on your own network). Known limit: a `.zip` of several files is only offered for torrents held by the browser engine; for server torrents save files one by one.
+
 ## Torrents on your own device
 
 Torrents run **inside your browser** (WebTorrent). The server never downloads, stores or streams a torrent: it only searches the index sites and, for a `.torrent` link, relays that one small file (a few KB, forgotten at once). Everything else - fetching pieces from other people, progress, speed, peers, the file list, storage, playback - is read from the client on your device.
@@ -188,6 +194,7 @@ Click the **Music** tab (top bar). No account or API key is needed: songs come f
 **Limits:** YouTube Music has no official public API. The server talks to the same web endpoints the YouTube Music site uses, so Google can change them; the parsers are tolerant and fall back to YouTube, but were tested against recorded-structure stand-ins, not the live service. Songs that YouTube blocks from embedding cannot play in the miniplayer.
 
 ## `.env` file
+`.env.example` lists EVERY setting with what it fixes and the order the app tries things in. Copy it to `.env` locally; on Render use *Environment -> Add from .env*.
 For local runs the server also reads a `.env` file (`<project>/.env` or `backend/.env`, `KEY=value` lines). Real environment variables win over it. Do not commit it.
 
 ## The For you feed
@@ -226,6 +233,16 @@ Press `g` in a room (or the gamepad button in the call dock). Chess, Connect Fou
 - **Lichess:** *Create a Lichess game* calls Lichess's open-challenge API (no account needed) and gives a white link and a black link; send them to the room with one tap. Both players open their own link.
 - **Chess.com** has no public API for creating games, so the app only opens its play page; share the game link in chat (links in chat are clickable).
 - Party games (skribbl.io, Gartic Phone, Codenames, playingcards.io) open in a new tab; paste the room link they give you into the chat.
+- **Checkers and Dots and Boxes** are two-player games like the others (forced captures, multi-jumps and kings; 5x5 boxes, closing a box gives another turn).
+- **Table games for 2 to 6 people: Ludo, Business and Snakes and Ladders.** Everyone picks a colour, the first person at the table starts, the server rolls the dice and referees (it sends the legal moves, so a client cannot cheat). Leaving a running game drops you out of it; the rest carry on.
+  - *Ludo*: 2-4 players, 6 to leave home, capture, safe stars, extra turn on 6/capture/home, three sixes lose the turn, exact roll to finish.
+  - *Business* (a Monopoly-style game with original Indian city names, no Hasbro branding): 40 squares, rents, full-set double rent, houses and hotels with even building, mortgages, jail, luck cards, debts and bankruptcy, **trading by offer** (cash and properties). **No auctions**, and the rules are simplified. Because a long game can go on forever, everybody can vote to end it and the richest player wins.
+  - *Snakes and Ladders*: 2-4 players, exact roll to reach 100, a 6 rolls again.
+- **Other websites with multiplayer games** (Gamezop Ludo, Foony, CrazyGames "with friends") are linked from the lobby. They open in their own tab: they cannot be embedded in a room and kept in sync, and most need a partner sign-up. Playing there means sharing their invite link in the chat.
+
+## Free movies, music and old games (Internet Archive), and browser games
+In the *Play a link* dialog (key `u`) press **Browse free movies, music and games**. It searches the Internet Archive's own public-domain and openly shared collections (no key, no account), plays the best browser-playable file in the shared player (an album becomes a playlist) and keeps it in sync for the whole room. Items that are only for borrowing are refused; emulated old games open in the Archive's embed page (use screen share in a call to play them together). Pasting any `archive.org/details/...` link does the same. The **Browser games** tab links itch.io (free, multiplayer, local multiplayer, .io), Gamezop, Foony and CrazyGames, and can open a pasted game link for the whole room (pages that allow framing open inside the player; others get an "open together" card). Server side: `backend/archive.py`, `/api/archive/search`, `/api/archive/item`.
+Not included on purpose: link directories that index pirated downloads (such as modlist.in). Couchside will not search or download from them.
 
 ## Other links
 Paste any link in the search box, or press `u`. Spotify, SoundCloud, Vimeo, Twitch, direct audio / video files, HLS (`.m3u8`) streams and embeddable web pages open in the same player; queue them, share them in a room and everybody plays them in sync (the host's play, pause and seeking are mirrored).
@@ -257,6 +274,8 @@ python e2e/run_torrent_e2e.py                         # in-browser torrents (nee
 python e2e/run_lyrics_e2e.py                          # lyrics: Song | Lyrics switch, synced highlight, click-to-seek, phone layout (stubbed lyrics API)
 python e2e/run_music_e2e.py                           # Music mode (mocked YouTube Music): search, artist Shuffle all, albums, rooms, fallbacks
 python e2e/run_feed_e2e.py                            # the For you feed: learning, reasons, not interested, reset, the music "Made for you" feed
+python e2e/run_discover_e2e.py                        # Internet Archive, browser-game links, torrent engine order + fallback + a real swarm through the server engine
+python e2e/run_party_e2e.py                           # table games: Ludo (3 people), Snakes and Ladders, Business, Checkers, Dots and Boxes
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
 python e2e/run_v3_e2e.py                              # resume after reload, torrent controls, library, zip / save-to-device, phone layout
 ```

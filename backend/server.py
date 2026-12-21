@@ -84,6 +84,8 @@ import innertube
 import rooms as rooms_mod
 import ytdl_env
 import torrent_api
+import torrent_server
+import archive as archive_mod
 import torrent_search
 import keepalive
 from rooms import RoomError
@@ -1546,6 +1548,27 @@ def api_link_resolve(p):
         raise ApiError(exc.status, exc.code, exc.message)
 
 
+def api_archive_search(p):
+    """Free movies / music / old games from the Internet Archive (see backend/archive.py)."""
+    if not links_mod.rate_ok("archive:" + p.get("_ip", "?"), per_minute=60):
+        raise ApiError(429, "slow_down", "Too many searches. Wait a moment.")
+    try:
+        return archive_mod.search(p.get("q", ""), p.get("kind", "movies"), p.get("page", 1))
+    except archive_mod.ArchiveError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+    except (TypeError, ValueError):
+        raise ApiError(400, "bad_page", "That page number is not valid.")
+
+
+def api_archive_item(p):
+    if not links_mod.rate_ok("archive:" + p.get("_ip", "?"), per_minute=60):
+        raise ApiError(429, "slow_down", "Too many requests. Wait a moment.")
+    try:
+        return archive_mod.resolve(p.get("id", ""))
+    except archive_mod.ArchiveError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+
+
 def api_link_convert(p):
     """A pasted Spotify track / album / playlist as the same songs on YouTube Music, one page at a time (see backend/spotify_convert.py)."""
     if not links_mod.rate_ok("convert:" + p.get("_ip", "?"), per_minute=40):
@@ -1884,6 +1907,7 @@ def api_foryou(body):
 ROUTES = {
     "/api/room/ice": api_room_ice,
     "/api/link/convert": api_link_convert,
+    "/api/archive/search": api_archive_search, "/api/archive/item": api_archive_item,
     "/api/link/resolve": api_link_resolve,
     "/api/music/status": api_music_status, "/api/music/lyrics": api_music_lyrics, "/api/music/search": api_music_search, "/api/music/home": api_music_home,
     "/api/music/new": _music(api_music_new), "/api/music/artist": api_music_artist, "/api/music/songs": api_music_artist_songs,
@@ -1916,9 +1940,11 @@ def _torrent_post(fn):
 
 ROUTES.update({path: _torrent_get(fn) for path, fn in torrent_api.JSON_GET.items() if path != "/api/torrent/status"})
 ROUTES["/api/torrent/status"] = torrent_api.api_status
+ROUTES.update({path: _torrent_get(fn) for path, fn in torrent_server.JSON_GET.items()})
 
 POST_ROUTES = {
     **{path: _torrent_post(fn) for path, fn in torrent_api.JSON_POST.items()},
+    **{path: _torrent_post(fn) for path, fn in torrent_server.JSON_POST.items()},
     "/api/room/create": lambda b: ROOMS.create(b),
     "/api/room/join": lambda b: ROOMS.join(b),
     "/api/room/event": lambda b: ROOMS.event(b),
@@ -1974,6 +2000,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path.rstrip("/") == "/api/room/stream":
             self._room_stream(parts)
+        elif parts.path.rstrip("/") in torrent_server.STREAM_GET:
+            params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+            try:
+                torrent_server.handle_stream(self, parts.path.rstrip("/"), params)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True
         elif parts.path.rstrip("/") in torrent_api.RAW_GET:
             params = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
             try:

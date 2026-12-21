@@ -85,4 +85,31 @@ def _fake_music():
 
 
 _fake_music()
+
+
+def _fake_archive():
+    """Offline stand-in for archive.org's search + metadata APIs (two films, one album, one emulated game)."""
+    import archive
+    def getter(url, **_k):
+        if "advancedsearch" in url:
+            kind = "audio" if "mediatype%3Aaudio" in url else "software" if "mediatype%3Asoftware" in url else "movies"
+            docs = {"movies": [{"identifier": "test_film", "title": "Test Film", "creator": ["Filmmaker"], "year": 1931}, {"identifier": "other_film", "title": "Other Film", "year": 1950}],
+                    "audio": [{"identifier": "test_album", "title": "Test Album", "creator": "Band", "year": 1999}],
+                    "software": [{"identifier": "test_game", "title": "Test Game", "year": 1985}]}[kind]
+            return {"response": {"docs": docs}}
+        ident = url.rsplit("/", 1)[-1]
+        if ident == "test_film":
+            return {"metadata": {"title": "Test Film", "creator": "Filmmaker", "mediatype": "movies"}, "files": [{"name": "test_film.mp4", "format": "h.264", "size": "9000", "length": "4"}]}
+        if ident == "test_album":
+            return {"metadata": {"title": "Test Album", "creator": "Band", "mediatype": "audio"},
+                    "files": [{"name": "t2.mp3", "format": "VBR MP3", "track": "2", "title": "Second"}, {"name": "t1.mp3", "format": "VBR MP3", "track": "1", "title": "First"}]}
+        if ident == "test_game":
+            return {"metadata": {"title": "Test Game", "mediatype": "software"}, "files": [{"name": "game.zip", "format": "ZIP"}]}
+        return {"metadata": {"title": ident, "mediatype": "movies"}, "files": []}
+    archive._get_json = getter
+
+
+if os.environ.get("ARCHIVE_MOCK", "1") != "off":
+    _fake_archive()
+
 server.main()

@@ -9,6 +9,8 @@ import { on, emit } from './state.js';
 import { R, sendGame, sendChat, memberName } from './room.js';
 import { apiPost } from './api.js';
 import { toast } from './toast.js';
+import { partyView } from './partygames.js';
+import { openDiscover } from './discover.js';
 
 const G = { open: false, built: false, sel: null, promo: null, lichess: null, busy: false, lastKind: null, unseen: false };
 let el = {};
@@ -21,8 +23,18 @@ const BUILTIN = [
   ['connect4', 'Connect Four', 'Drop discs, line up four.'],
   ['tictactoe', 'Tic-Tac-Toe', 'The quick one.'],
   ['reversi', 'Reversi', 'Flip your opponent’s discs. Corners win games.'],
+  ['checkers', 'Checkers', 'Forced captures, multi-jumps and kings.'],
+  ['dots', 'Dots and Boxes', 'Draw lines, close boxes, go again.'],
+];
+const TABLE = [
+  ['ludo', 'Ludo', '2–4 players. Roll a six to leave home, capture, race to finish.'],
+  ['business', 'Business', '2–6 players. Buy Indian cities, collect rent, build, trade, bankrupt your friends.'],
+  ['snakes', 'Snakes and Ladders', '2–4 players. Climb the ladders, dodge the snakes, land exactly on 100.'],
 ];
 const PARTY = [
+  ['Ludo and more (Gamezop)', 'https://www.gamezop.com/en/game/ludo-with-friends/SkhljT2fdgb', 'Ludo with a private room code. Opens in its own tab.'],
+  ['Foony', 'https://foony.com/games/ludo', 'Ludo and many other games with invite links.'],
+  ['CrazyGames with friends', 'https://www.crazygames.com/t/with-friends', 'Hundreds of games you can play together by sharing a link.'],
   ['skribbl.io', 'https://skribbl.io/', 'Draw and guess. Make a private room, share its link.'],
   ['Gartic Phone', 'https://garticphone.com/', 'Telephone with drawings. Best with 4+ people.'],
   ['Codenames', 'https://codenames.game/', 'Two teams, one-word clues.'],
@@ -117,7 +129,56 @@ function reversiBoard(g, me) {
       v === 'B' ? h('i', { class: 'gm-disc blk' }) : v === 'W' ? h('i', { class: 'gm-disc wht' }) : (myTurn && legal.has(i) ? h('i', { class: 'gm-hint' }) : ''))));
 }
 
-const BOARDS = { chess: chessBoard, connect4: connectBoard, tictactoe: tttBoard, reversi: reversiBoard };
+function checkersBoard(g, me) {
+  const st = g.state;
+  const myTurn = g.status === 'playing' && g.turn === me;
+  const flip = me === 1;
+  const targets = new Map();
+  for (const [a, b] of st.legal) { if (!targets.has(a)) targets.set(a, []); targets.get(a).push(b); }
+  const sel = G.sel != null && targets.has(G.sel) ? G.sel : (st.chain != null ? st.chain : null);
+  const goto_ = sel != null ? new Set(targets.get(sel) || []) : new Set();
+  const board = h('div', { class: 'gm-chk', role: 'grid', 'aria-label': 'Checkers board' });
+  for (let rr = 0; rr < 8; rr++) {
+    for (let cc = 0; cc < 8; cc++) {
+      const r = flip ? 7 - rr : rr, c = flip ? 7 - cc : cc;
+      const i = r * 8 + c;
+      const p = st.board[i];
+      const dark = (r + c) % 2 === 1;
+      const mine = myTurn && targets.has(i);
+      board.append(h('button', { type: 'button', class: `gm-ksq${dark ? ' dark' : ''}${sel === i ? ' sel' : ''}${goto_.has(i) ? ' to' : ''}`, disabled: !(dark && myTurn && (mine || goto_.has(i))), 'aria-label': `Square ${i + 1}`,
+        onClick: () => { if (goto_.has(i)) { G.sel = null; play({ from: sel, to: i }); } else if (mine) { G.sel = i; paint(); } } },
+        p !== '.' ? h('i', { class: `gm-pc ${p.toLowerCase() === 'w' ? 'lt' : 'dk'}${p === p.toUpperCase() ? ' king' : ''}` }) : (goto_.has(i) ? h('i', { class: 'gm-hint' }) : '')));
+    }
+  }
+  return board;
+}
+
+function dotsBoard(g, me) {
+  const st = g.state;
+  const myTurn = g.status === 'playing' && g.turn === me;
+  const S = 56, M = 16, R = st.rows, C = st.cols;
+  const NS = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+  const root = mk('svg', { viewBox: `0 0 ${C * S + 2 * M} ${R * S + 2 * M}`, class: 'gm-dots', role: 'group', 'aria-label': 'Dots and Boxes board' });
+  const cols = ['#1e88e5', '#e53935'];
+  st.owner.forEach((o, i) => { if (o >= 0) root.append(mk('rect', { x: M + (i % C) * S + 3, y: M + Math.floor(i / C) * S + 3, width: S - 6, height: S - 6, fill: cols[o], opacity: 0.35, rx: 6 })); });
+  const line = (t, r, c, drawn) => {
+    const x1 = M + c * S, y1 = M + r * S, x2 = t === 'h' ? x1 + S : x1, y2 = t === 'h' ? y1 : y1 + S;
+    const last = st.last && st.last[0] === t && st.last[1] === r && st.last[2] === c;
+    root.append(mk('line', { x1, y1, x2, y2, stroke: drawn ? (last ? '#fb8c00' : '#37474f') : '#cfd8dc', 'stroke-width': drawn ? 6 : 3, 'stroke-linecap': 'round' }));
+    if (!drawn && myTurn) {
+      const hit = mk('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 22, class: 'gm-dline', 'stroke-linecap': 'round' });
+      hit.addEventListener('click', () => play({ t, r, c }));
+      root.append(hit);
+    }
+  };
+  for (let r = 0; r <= R; r++) for (let c = 0; c < C; c++) line('h', r, c, st.h[r][c]);
+  for (let r = 0; r < R; r++) for (let c = 0; c <= C; c++) line('v', r, c, st.v[r][c]);
+  for (let r = 0; r <= R; r++) for (let c = 0; c <= C; c++) root.append(mk('circle', { cx: M + c * S, cy: M + r * S, r: 5, fill: '#263238' }));
+  return root;
+}
+
+const BOARDS = { chess: chessBoard, connect4: connectBoard, tictactoe: tttBoard, reversi: reversiBoard, checkers: checkersBoard, dots: dotsBoard };
 
 // ------------------------------------------------------------------ the sheet --
 function statusLine(g, me) {
@@ -126,7 +187,7 @@ function statusLine(g, me) {
   if (g.status === 'over') {
     const r = g.result || {};
     const how = { checkmate: 'checkmate', stalemate: 'stalemate', insufficient: 'not enough pieces', repetition: 'repetition', fifty: '75-move rule', resigned: 'resignation',
-      agreed: 'draw agreed', four: 'four in a row', three: 'three in a row', full: 'board full', count: 'on discs' }[r.reason] || r.reason;
+      agreed: 'draw agreed', no_moves: 'no moves left', finished: 'game over', four: 'four in a row', three: 'three in a row', full: 'board full', count: 'on discs' }[r.reason] || r.reason;
     return r.winner == null ? `Draw — ${how}.` : `${label(r.winner)} wins — ${how}.`;
   }
   const extra = g.kind === 'reversi' && g.state.passed != null ? ` (${g.labels[g.state.passed]} had to pass)` : '';
@@ -137,6 +198,7 @@ function statusLine(g, me) {
 function gameView() {
   const g = R.game;
   const me = mySeat();
+  if (g.party) return partyView(g, me, paint);
   const playing = g.status === 'playing';
   const over = g.status === 'over';
   const seat = (s) => h('div', { class: `gm-seat${g.status === 'playing' && g.turn === s ? ' turn' : ''}${me === s ? ' me' : ''}` },
@@ -161,7 +223,8 @@ function gameView() {
   const bottom = me === 1 ? 1 : 0;                    // my side is at the bottom; spectators see White at the bottom
   const board = BOARDS[g.kind](g, me);
   const hist = g.kind === 'chess' ? h('ol', { class: 'gm-hist', 'aria-label': 'Moves' }, ...pairs(g.state.history)) : '';
-  const extraScore = g.kind === 'reversi' ? h('div', { class: 'muted small' }, `Black ${g.state.score[0]} — White ${g.state.score[1]}`) : '';
+  const extraScore = g.kind === 'reversi' ? h('div', { class: 'muted small' }, `Black ${g.state.score[0]} — White ${g.state.score[1]}`)
+    : g.kind === 'dots' ? h('div', { class: 'muted small' }, `Blue ${g.state.score[0]} — Red ${g.state.score[1]}`) : '';
   return h('div', { class: 'gm-play' },
     h('div', { class: 'gm-main' }, seat(1 - bottom), h('div', { class: 'gm-boardwrap' }, board, G.promo ? promoPicker() : ''), seat(bottom)),
     h('div', { class: 'gm-side' }, h('div', { class: 'gm-status', role: 'status', 'aria-live': 'polite' }, statusLine(g, me)), extraScore, controls, hist));
@@ -175,6 +238,7 @@ function pairs(hist) {
 
 function lobbyView() {
   const builtin = BUILTIN.map(([kind, title, text]) => h('button', { type: 'button', class: 'gm-card', onClick: () => start(kind) }, h('strong', null, title), h('span', { class: 'muted small' }, text)));
+  const table = TABLE.map(([kind, title, text]) => h('button', { type: 'button', class: 'gm-card', onClick: () => start(kind) }, h('strong', null, title), h('span', { class: 'muted small' }, text)));
   const minutes = h('select', { class: 'field slim', 'aria-label': 'Lichess time control' },
     ...[['1+0', 'Bullet 1+0'], ['3+0', 'Blitz 3+0'], ['5+3', 'Blitz 5+3'], ['10+0', 'Rapid 10+0'], ['15+10', 'Rapid 15+10'], ['30+0', 'Classical 30+0']].map(([v, t]) => h('option', { value: v, selected: v === '10+0' }, t)));
   const lichessOut = h('div', { class: 'gm-lichess-out' });
@@ -202,10 +266,13 @@ function lobbyView() {
   return h('div', { class: 'gm-lobby' },
     h('h3', null, 'Play here'), h('p', { class: 'muted small' }, 'Pick a game. The first person to start sits down; anyone else in the room can take the other seat or just watch.'),
     h('div', { class: 'gm-cards' }, ...builtin),
+    h('h3', null, 'Board games for the whole table'), h('p', { class: 'muted small' }, 'Three to six people can sit down; everybody else watches. The person in the first seat starts the game.'),
+    h('div', { class: 'gm-cards' }, ...table),
     h('h3', null, 'Lichess'), h('p', { class: 'muted small' }, 'Free, no account needed. You get one link per colour: open yours, send the other one to your friend.'),
     h('div', { class: 'gm-row' }, minutes, make), lichessOut,
     h('h3', null, 'Chess.com'), chess,
-    h('h3', null, 'Party games'), h('div', { class: 'gm-cards one' }, ...party));
+    h('button', { type: 'button', class: 'btn', onClick: () => { closeGames(); openDiscover('web'); } }, 'Browse free browser games (itch.io and more) and old classics'),
+    h('h3', null, 'Other sites (open in their own tab)'), h('div', { class: 'gm-cards one' }, ...party));
 }
 
 function paintLichess(out) {

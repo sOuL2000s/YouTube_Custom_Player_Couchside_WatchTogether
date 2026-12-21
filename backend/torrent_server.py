@@ -1,0 +1,272 @@
+"""The OPTIONAL server-side torrent engine (libtorrent) over HTTP.
+
+Why it exists: a browser can only reach peers that speak WebRTC, so many ordinary torrents never connect from the
+in-browser client (btclient.js). This engine joins the normal BitTorrent swarm on the server, downloads the pieces in
+playback order and serves the file with Range support. The frontend uses it as the FIRST choice when it is available
+and falls back to the browser client when it is not, or when it fails (see frontend/assets/js/tapi.js).
+
+    GET  /api/torrent/info?id=            progress, peers, files
+    GET  /api/torrent/list                everything open on this server
+    POST /api/torrent/add    {magnet | url | data(base64), keep}
+    POST /api/torrent/want   {id, file, keep}
+    POST /api/torrent/remove {id}
+    GET  /api/torrent/stream | download | subtitle | compat   ?id=&file=
+
+Everything is off when ``libtorrent`` is not installed or ``TORRENT_ENGINE=off``; ``/api/torrent/status`` says which.
+``TORRENT_KEY`` (shared key) protects all of it. Limits: TORRENT_MAX_GB, TORRENT_MAX_ACTIVE, TORRENT_IDLE_HOURS, TORRENT_DIR.
+"""
+import base64
+import binascii
+import os
+import re
+import shutil
+import subprocess
+import threading
+import urllib.parse
+
+import torrent_engine as te
+from torrent_api import TorrentApiError, check_key
+
+ENGINE = te.ENGINE
+
+
+def available():
+    return bool(te.AVAILABLE)
+
+
+def status():
+    return {"available": available(), "ffmpeg": bool(te.find_ffmpeg()) if available() else False,
+            "max_active": ENGINE.max_active, "max_gb": round(ENGINE.max_bytes / 1024 ** 3, 1)}
+
+
+def _wrap(fn):
+    def run(*a, **k):
+        if not available():
+            raise TorrentApiError(501, "engine_off", "The server torrent engine is not installed on this server.")
+        try:
+            return fn(*a, **k)
+        except te.EngineError as exc:
+            raise TorrentApiError(exc.status, exc.code, exc.message)
+    return run
+
+
+def _brief(ih):
+    info = ENGINE.info(ih)
+    return {"name": info["name"], "state": info["state"], "has_metadata": info["has_metadata"]}
+
+
+@_wrap
+def api_add(body):
+    keep = bool(body.get("keep"))
+    data = None
+    if body.get("data"):
+        try:
+            data = base64.b64decode(str(body["data"]), validate=True)
+        except (binascii.Error, ValueError):
+            raise TorrentApiError(400, "bad_data", "That .torrent file could not be read.")
+    ih = ENGINE.add(magnet=body.get("magnet") or None, url=body.get("url") or None, data=data, keep=keep)
+    return {"id": ih, **_brief(ih)}
+
+
+@_wrap
+def api_info(p):
+    return ENGINE.info(p.get("id") or "")
+
+
+@_wrap
+def api_list(_p):
+    return {"items": ENGINE.list()}
+
+
+@_wrap
+def api_want(body):
+    ENGINE.want_file(body.get("id") or "", int(body.get("file") or 0), keep=bool(body.get("keep")))
+    return {"ok": True}
+
+
+@_wrap
+def api_remove(body):
+    return {"ok": ENGINE.remove(body.get("id") or "")}
+
+
+JSON_GET = {"/api/torrent/info": api_info, "/api/torrent/list": api_list}
+JSON_POST = {"/api/torrent/add": api_add, "/api/torrent/want": api_want, "/api/torrent/remove": api_remove}
+STREAM_GET = ("/api/torrent/stream", "/api/torrent/download", "/api/torrent/subtitle", "/api/torrent/compat")
+
+
+
+# ------------------------------------------------------------- streaming --
+def parse_range(header, size):
+    """'bytes=START-END' -> (start, end) inclusive, or None for no/invalid header (serve everything)."""
+    m = re.match(r"^bytes=(\d*)-(\d*)$", (header or "").strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if m.group(1) == "":                              # suffix: the last N bytes
+        n = int(m.group(2))
+        return max(0, size - n), size - 1
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) else size - 1
+    if start >= size:
+        return "bad"
+    return start, min(end, size - 1)
+
+
+def srt_to_vtt(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    text = re.sub(r"(\d\d:\d\d:\d\d),(\d{3})", r"\1.\2", text)
+    return "WEBVTT\n\n" + text
+
+
+def _disposition(name):
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", name) or "file"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+
+
+def handle_stream(h, path, params):
+    """Serve one of the STREAM_GET endpoints on handler ``h`` (a BaseHTTPRequestHandler)."""
+    if not available():
+        return h._json({"error": "The server torrent engine is not installed on this server.", "code": "engine_off"}, 501)
+    try:
+        check_key(params, h.headers)
+        ih, index = params.get("id") or "", int(params.get("file") or 0)
+        fi = ENGINE.file_info(ih, index)
+    except TorrentApiError as exc:
+        return h._json(exc.payload(), exc.status)
+    except te.EngineError as exc:
+        return h._json(exc.payload(), exc.status)
+    except ValueError:
+        return h._json({"error": "Bad file number.", "code": "bad_file"}, 400)
+
+    name = os.path.basename(fi["rel"])
+    size = fi["size"]
+
+    if path.endswith("/subtitle"):
+        return _serve_subtitle(h, ih, index, size)
+    if path.endswith("/compat"):
+        return _serve_compat(h, ih, index, fi, params)
+
+    rng = parse_range(h.headers.get("Range"), size)
+    if rng == "bad":
+        h.send_response(416)
+        h.send_header("Content-Range", f"bytes */{size}")
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return
+    start, end = rng if rng else (0, size - 1)
+    if size == 0:
+        h.send_response(200)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return
+    h.send_response(206 if rng else 200)
+    h.send_header("Content-Type", te.mime_for(name))
+    h.send_header("Accept-Ranges", "bytes")
+    h.send_header("Content-Length", str(end - start + 1))
+    if rng:
+        h.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    if path.endswith("/download"):
+        h.send_header("Content-Disposition", _disposition(name))
+        ENGINE.get(ih).keep = True
+    h.send_header("Access-Control-Allow-Origin", "*")
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    if h.command == "HEAD":
+        return
+
+    dead = threading.Event()
+
+    def write(b):
+        try:
+            h.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            dead.set()
+            raise
+
+    try:
+        ENGINE.serve(ih, index, start, end, write, alive=lambda: not dead.is_set())
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass                                           # the player moved on (seek / closed): normal
+    except te.EngineError:
+        h.close_connection = True                      # stalled: headers are out already, just end the stream
+    h.close_connection = True
+
+
+def _serve_subtitle(h, ih, index, size):
+    if size > 3_000_000:
+        return h._json({"error": "That subtitle file is too large.", "code": "too_large"}, 413)
+    buf = bytearray()
+    try:
+        ENGINE.serve(ih, index, 0, size - 1, buf.extend, stall_seconds=30)
+    except te.EngineError as exc:
+        return h._json(exc.payload(), exc.status)
+    raw = bytes(buf)
+    for enc in ("utf-8", "utf-16", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    body = (text if text.lstrip("\ufeff").startswith("WEBVTT") else srt_to_vtt(text)).encode("utf-8")
+    h.send_response(200)
+    h.send_header("Content-Type", "text/vtt; charset=utf-8")
+    h.send_header("Content-Length", str(len(body)))
+    h.send_header("Access-Control-Allow-Origin", "*")
+    h.end_headers()
+    h.wfile.write(body)
+
+
+def _serve_compat(h, ih, index, fi, params):
+    """ffmpeg reads the file as it downloads and emits fragmented MP4: plays almost anything in any browser."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return h._json({"error": "Compatibility mode needs ffmpeg on the server.", "code": "no_ffmpeg"}, 501)
+    try:
+        t = max(0.0, float(params.get("t") or 0))
+    except ValueError:
+        t = 0.0
+    mode = params.get("mode") or "remux"
+    vcodec = ["-c:v", "copy"] if mode == "remux" else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+    cmd = [ff, "-hide_banner", "-loglevel", "error"] + (["-ss", f"{t:.2f}"] if t else []) + [
+        "-i", "pipe:0", "-map", "0:v:0?", "-map", "0:a:0?", *vcodec, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+        "-sn", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+    h.send_response(200)
+    h.send_header("Content-Type", "video/mp4")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Access-Control-Allow-Origin", "*")
+    h.end_headers()
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    dead = threading.Event()
+
+    def feed():
+        def w(b):
+            try:
+                proc.stdin.write(b)
+            except (BrokenPipeError, OSError):
+                dead.set()
+                raise
+        try:
+            ENGINE.serve(ih, index, 0, fi["size"] - 1, w, alive=lambda: not dead.is_set())
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+    threading.Thread(target=feed, daemon=True).start()
+    try:
+        while True:
+            chunk = proc.stdout.read(64 * 1024)
+            if not chunk:
+                break
+            h.wfile.write(chunk)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass
+    finally:
+        dead.set()
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        h.close_connection = True

@@ -87,6 +87,30 @@ def hash_from_magnet(magnet):
     return None
 
 
+def peer_hints(magnet):
+    """``x.pe=ip:port`` peers in a magnet link (a standard hint: "start by asking this peer"). Public addresses only, unless
+    TORRENT_ALLOW_LOCAL_PEERS=1 (tests, or a seedbox on your own network)."""
+    out = []
+    allow_local = os.environ.get("TORRENT_ALLOW_LOCAL_PEERS", "").lower() in ("1", "true", "yes", "on")
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(magnet or "").query)
+    except ValueError:
+        return out
+    for value in query.get("x.pe", [])[:8]:
+        host, _, port = value.rpartition(":")
+        try:
+            ip = ipaddress.ip_address(host.strip("[]"))
+            port = int(port)
+        except ValueError:
+            continue
+        if not 0 < port < 65536:
+            continue
+        if not allow_local and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+            continue
+        out.append((str(ip), port))
+    return out
+
+
 def safe_public_url(url):
     """Only http(s) URLs that point at the public internet (the server fetches them: no SSRF into private networks)."""
     u = urllib.parse.urlsplit(url or "")
@@ -142,7 +166,7 @@ class TorrentEngine:
                     "enable_dht": True, "enable_lsd": True, "enable_upnp": True, "enable_natpmp": True,
                     "dht_bootstrap_nodes": "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
                     "user_agent": "Couchside/3.0", "announce_to_all_trackers": True, "announce_to_all_tiers": True,
-                    "connections_limit": 400, "active_downloads": self.max_active, "active_seeds": self.max_active,
+                    "min_reconnect_time": 2, "max_failcount": 30, "connections_limit": 400, "active_downloads": self.max_active, "active_seeds": self.max_active,
                     "active_limit": self.max_active * 2,
                     "download_rate_limit": int(os.environ.get("TORRENT_DOWN_KBPS", "0")) * 1000,
                     "upload_rate_limit": int(os.environ.get("TORRENT_UP_KBPS", "0")) * 1000,
@@ -269,6 +293,11 @@ class TorrentEngine:
             hit = self.entries.get(ih)
             if hit:
                 hit.touched = time.time()
+                for host, port in peer_hints(magnet):
+                    try:
+                        hit.handle.connect_peer((host, port))
+                    except Exception:
+                        pass
                 if keep and not hit.keep:
                     hit.keep = True
                     self._save_state()
@@ -281,7 +310,13 @@ class TorrentEngine:
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
             params.flags |= lt.torrent_flags.sequential_download | lt.torrent_flags.default_dont_download   # nothing downloads until a file is wanted
             handle = ses.add_torrent(params)
+            for host, port in peer_hints(magnet):
+                try:
+                    handle.connect_peer((host, port))
+                except Exception:
+                    pass
             entry = Entry(ih, handle, magnet)
+            entry.hints = peer_hints(magnet)
             entry.keep = keep
             self.entries[ih] = entry
         self._save_state()
@@ -443,6 +478,12 @@ class TorrentEngine:
         return e
 
     def _prioritize(self, e, ti):
+        for host, port in getattr(e, "hints", []):          # an idle hinted peer hangs up while only the file list is wanted (two "seeds"): ask again
+            try:
+                e.handle.clear_peers()
+                e.handle.connect_peer((host, port))
+            except Exception:
+                pass
         n = ti.files().num_files()
         e.handle.prioritize_files([4 if i in e.wanted else 0 for i in range(n)])
         e.handle.resume()
@@ -481,6 +522,7 @@ class TorrentEngine:
         end = min(end, size - 1)
         pos, written = start, 0
         last_progress = time.time()
+        zero_waits = 0
         e.streaming += 1
         try:
             fh = None
@@ -488,6 +530,7 @@ class TorrentEngine:
                 piece = (off + pos) // pl
                 self._deadlines(h, ti, piece)
                 if not h.have_piece(piece):
+                    self._nudge(e)
                     if time.time() - last_progress > stall_seconds:
                         raise EngineError(504, "stalled", "No data is arriving for this file (no seeders?).")
                     time.sleep(0.15)
@@ -504,6 +547,15 @@ class TorrentEngine:
                 if len(data) != n:                       # not flushed yet
                     time.sleep(0.1)
                     continue
+                if zero_waits < 8 and not any(data):     # a sparse file reads as zeros until libtorrent has written the piece to disk
+                    zero_waits += 1
+                    try:
+                        h.flush_cache()
+                    except Exception:
+                        pass
+                    time.sleep(0.15)
+                    continue
+                zero_waits = 0
                 write(data)
                 written += n
                 pos += n
@@ -514,6 +566,23 @@ class TorrentEngine:
         finally:
             e.streaming -= 1
         return written
+
+    @staticmethod
+    def _nudge(e):
+        """While a reader waits and nobody is connected, ask the magnet's hinted peers again (at most every 2 s)."""
+        hints = getattr(e, "hints", None)
+        now = time.time()
+        if not hints or now - getattr(e, "nudged", 0) < 2:
+            return
+        e.nudged = now
+        try:
+            if e.handle.status().num_peers:
+                return
+            e.handle.clear_peers()
+            for host, port in hints:
+                e.handle.connect_peer((host, port))
+        except Exception:
+            pass
 
     @staticmethod
     def _deadlines(handle, ti, piece, ahead=24):

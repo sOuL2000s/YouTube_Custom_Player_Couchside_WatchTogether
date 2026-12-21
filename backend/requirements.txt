@@ -6,4 +6,5 @@ deno
 # and rapidfuzz makes title/artist matching fast and accurate (the code still works without either).
 syncedlyrics
 rapidfuzz
-# Torrents need no server packages: they run in the visitor's browser (WebTorrent, vendored under frontend/assets/vendor).
+# Torrents: the in-browser engine needs no server packages (WebTorrent, vendored under frontend/assets/vendor). The optional
+# server-side engine (libtorrent) and ffmpeg are in requirements-optional.txt.

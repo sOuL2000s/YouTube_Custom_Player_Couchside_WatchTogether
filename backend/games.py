@@ -15,8 +15,10 @@ import re
 import secrets
 from collections import Counter
 
-KINDS = ("chess", "connect4", "tictactoe", "reversi")
-TITLES = {"chess": "Chess", "connect4": "Connect Four", "tictactoe": "Tic-Tac-Toe", "reversi": "Reversi"}
+KINDS = ("chess", "connect4", "tictactoe", "reversi", "checkers", "dots")
+PARTY_KINDS = ("ludo", "snakes", "business")                       # three or more seats: see party.py
+TITLES = {"chess": "Chess", "connect4": "Connect Four", "tictactoe": "Tic-Tac-Toe", "reversi": "Reversi", "checkers": "Checkers", "dots": "Dots and Boxes",
+          "ludo": "Ludo", "snakes": "Snakes and Ladders", "business": "Business"}
 
 
 class GameError(Exception):
@@ -565,7 +567,209 @@ class Reversi:
         return cls([("" if x == "." else x) for x in cells], turn)
 
 
-ENGINES = {"chess": Chess, "connect4": ConnectFour, "tictactoe": TicTacToe, "reversi": Reversi}
+
+# --------------------------------------------------------------------------- #
+#  Checkers (English draughts): forced captures, multi-jumps, kings
+# --------------------------------------------------------------------------- #
+class Checkers:
+    """8x8, dark squares only. Seat 0 (light) starts at the bottom and moves up; seat 1 (dark) moves down.
+    Captures are compulsory. A multi-jump is played one hop at a time: the piece that just jumped must keep jumping."""
+    kind = "checkers"
+    seats_labels = ("Light", "Dark")
+
+    def __init__(self, board=None, turn=0, chain=None, quiet=0):
+        if board:
+            self.b = list(board)
+        else:
+            self.b = ["."] * 64
+            for r in range(8):
+                for c in range(8):
+                    if (r + c) % 2 == 1:
+                        if r < 3:
+                            self.b[r * 8 + c] = "b"
+                        elif r > 4:
+                            self.b[r * 8 + c] = "w"
+        self.turn = turn
+        self.chain = chain
+        self.quiet = quiet                     # moves since the last capture or man move (draw at 80 half-moves)
+        self.over = None
+        self._settle()
+
+    @staticmethod
+    def _mine(piece, seat):
+        return piece.lower() == ("w" if seat == 0 else "b") and piece != "."
+
+    def _dirs(self, piece):
+        if piece.isupper():
+            return ((-1, -1), (-1, 1), (1, -1), (1, 1))
+        return ((-1, -1), (-1, 1)) if piece == "w" else ((1, -1), (1, 1))
+
+    def _jumps(self, sq):
+        p = self.b[sq]
+        r, c = divmod(sq, 8)
+        out = []
+        for dr, dc in self._dirs(p):
+            r1, c1, r2, c2 = r + dr, c + dc, r + 2 * dr, c + 2 * dc
+            if 0 <= r2 < 8 and 0 <= c2 < 8:
+                mid = self.b[r1 * 8 + c1]
+                if mid != "." and mid.lower() != p.lower() and self.b[r2 * 8 + c2] == ".":
+                    out.append((sq, r2 * 8 + c2, r1 * 8 + c1))
+        return out
+
+    def _steps(self, sq):
+        p = self.b[sq]
+        r, c = divmod(sq, 8)
+        out = []
+        for dr, dc in self._dirs(p):
+            r1, c1 = r + dr, c + dc
+            if 0 <= r1 < 8 and 0 <= c1 < 8 and self.b[r1 * 8 + c1] == ".":
+                out.append((sq, r1 * 8 + c1, None))
+        return out
+
+    def legal_full(self, seat=None):
+        seat = self.turn if seat is None else seat
+        squares = [self.chain] if self.chain is not None else [i for i, p in enumerate(self.b) if self._mine(p, seat)]
+        jumps = [m for i in squares for m in self._jumps(i)]
+        if jumps or self.chain is not None:
+            return jumps
+        return [m for i in squares for m in self._steps(i)]
+
+    def legal(self):
+        return [[a, b] for a, b, _ in self.legal_full()]
+
+    def turn_seat(self):
+        return self.turn
+
+    def move(self, seat, mv):
+        if seat != self.turn:
+            raise GameError("not_your_turn", "It is not your turn.")
+        if self.over:
+            raise GameError("over", "The game is over.")
+        try:
+            a, b = int(mv["from"]), int(mv["to"])
+        except (TypeError, KeyError, ValueError):
+            raise GameError("illegal", "That is not a move.")
+        found = next((m for m in self.legal_full() if m[0] == a and m[1] == b), None)
+        if found is None:
+            raise GameError("illegal", "That move is not allowed. Captures are compulsory.")
+        piece = self.b[a]
+        self.b[a] = "."
+        self.b[b] = piece
+        if found[2] is not None:
+            self.b[found[2]] = "."
+        row = b // 8
+        crowned = not piece.isupper() and ((piece == "w" and row == 0) or (piece == "b" and row == 7))
+        if crowned:
+            self.b[b] = piece.upper()
+        self.quiet = 0 if (found[2] is not None or not piece.isupper()) else self.quiet + 1
+        if found[2] is not None and not crowned and self._jumps(b):
+            self.chain = b                       # same player jumps again with the same piece
+        else:
+            self.chain = None
+            self.turn = 1 - self.turn
+        self._settle()
+
+    def _settle(self):
+        if not self.legal_full():
+            self.over = ("no_moves", 1 - self.turn)
+        elif self.quiet >= 80:
+            self.over = ("fifty", None)
+
+    def outcome(self):
+        return self.over
+
+    def public(self):
+        return {"board": "".join(self.b), "legal": [] if self.over else self.legal(), "chain": self.chain, "turn": self.turn}
+
+    @classmethod
+    def restore(cls, pub):
+        s = pub.get("board") if isinstance(pub, dict) else None
+        if not (isinstance(s, str) and len(s) == 64 and set(s) <= set(".wWbB")):
+            raise GameError("bad_state", "Invalid board.")
+        turn = pub.get("turn")
+        chain = pub.get("chain")
+        return cls(list(s), turn if turn in (0, 1) else 0, chain if isinstance(chain, int) and 0 <= chain < 64 else None)
+
+
+# --------------------------------------------------------------------------- #
+#  Dots and Boxes
+# --------------------------------------------------------------------------- #
+class DotsBoxes:
+    """5 x 5 boxes. A move draws one line; closing a box scores it and gives another turn. Most boxes wins."""
+    kind = "dots"
+    seats_labels = ("Blue", "Red")
+    R = C = 5
+
+    def __init__(self, h=None, v=None, owner=None, turn=0):
+        self.h = [list(r) for r in h] if h else [[0] * self.C for _ in range(self.R + 1)]
+        self.v = [list(r) for r in v] if v else [[0] * (self.C + 1) for _ in range(self.R)]
+        self.owner = list(owner) if owner else [-1] * (self.R * self.C)
+        self.turn = turn
+        self.last = None
+        self.over = None
+        self._settle()
+
+    def turn_seat(self):
+        return self.turn
+
+    def _box_done(self, r, c):
+        return self.h[r][c] and self.h[r + 1][c] and self.v[r][c] and self.v[r][c + 1]
+
+    def move(self, seat, mv):
+        if seat != self.turn:
+            raise GameError("not_your_turn", "It is not your turn.")
+        if self.over:
+            raise GameError("over", "The game is over.")
+        try:
+            t, r, c = mv["t"], int(mv["r"]), int(mv["c"])
+        except (TypeError, KeyError, ValueError):
+            raise GameError("illegal", "That is not a line.")
+        if t == "h" and 0 <= r <= self.R and 0 <= c < self.C:
+            lines = self.h
+        elif t == "v" and 0 <= r < self.R and 0 <= c <= self.C:
+            lines = self.v
+        else:
+            raise GameError("illegal", "That is not a line.")
+        if lines[r][c]:
+            raise GameError("illegal", "That line is already drawn.")
+        lines[r][c] = 1
+        self.last = [t, r, c]
+        closed = 0
+        cand = [(r - 1, c), (r, c)] if t == "h" else [(r, c - 1), (r, c)]
+        for br, bc in cand:
+            if 0 <= br < self.R and 0 <= bc < self.C and self.owner[br * self.C + bc] < 0 and self._box_done(br, bc):
+                self.owner[br * self.C + bc] = seat
+                closed += 1
+        if not closed:
+            self.turn = 1 - self.turn
+        self._settle()
+
+    def _settle(self):
+        if all(o >= 0 for o in self.owner):
+            a, b = self.owner.count(0), self.owner.count(1)
+            self.over = ("full", 0 if a > b else 1 if b > a else None)
+
+    def outcome(self):
+        return self.over
+
+    def public(self):
+        return {"h": self.h, "v": self.v, "owner": self.owner, "turn": self.turn, "last": self.last,
+                "score": [self.owner.count(0), self.owner.count(1)], "rows": self.R, "cols": self.C}
+
+    @classmethod
+    def restore(cls, pub):
+        try:
+            h, v, o = pub["h"], pub["v"], pub["owner"]
+            ok = (len(h) == cls.R + 1 and all(len(x) == cls.C for x in h) and len(v) == cls.R and all(len(x) == cls.C + 1 for x in v)
+                  and len(o) == cls.R * cls.C and all(x in (0, 1) for r in h + v for x in r) and all(x in (-1, 0, 1) for x in o))
+        except (TypeError, KeyError):
+            ok = False
+        if not ok:
+            raise GameError("bad_state", "Invalid board.")
+        return cls(h, v, o, pub.get("turn") if pub.get("turn") in (0, 1) else 0)
+
+
+ENGINES = {"chess": Chess, "connect4": ConnectFour, "tictactoe": TicTacToe, "reversi": Reversi, "checkers": Checkers, "dots": DotsBoxes}
 
 
 # --------------------------------------------------------------------------- #
@@ -702,3 +906,21 @@ class GameSession:
         mv = pub.get("moves")
         g.moves = mv if isinstance(mv, int) and 0 <= mv < 10 ** 5 else 0
         return g
+
+
+# --------------------------------------------------------------------------- #
+#  One entry point for rooms.py: two-seat games live here, bigger tables in party.py
+# --------------------------------------------------------------------------- #
+def new_session(kind):
+    if kind in PARTY_KINDS:
+        import party
+        return party.PartySession(kind)
+    return GameSession(kind)
+
+
+def restore_session(pub, members):
+    kind = pub.get("kind") if isinstance(pub, dict) else None
+    if kind in PARTY_KINDS:
+        import party
+        return party.PartySession.restore(pub, members)
+    return GameSession.restore(pub, members)

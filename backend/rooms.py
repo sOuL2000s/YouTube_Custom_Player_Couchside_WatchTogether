@@ -773,18 +773,22 @@ class Room:
         try:
             if op == "start":
                 kind = ev.get("kind")
-                if kind not in games_mod.KINDS:
+                if kind not in games_mod.KINDS and kind not in games_mod.PARTY_KINDS:
                     raise games_mod.GameError("bad_game", "Unknown game.")
                 if g is not None and g.status() == "playing" and g.seat_of(m.mid) is None:
                     raise games_mod.GameError("busy", "A game is in progress. Wait until it ends.")
-                self.game = games_mod.GameSession(kind)
+                self.game = games_mod.new_session(kind)
                 self.game.sit(m.mid, 0)
                 self.notice(f"{m.name} started {games_mod.TITLES[kind]}")
             elif g is None:
                 raise games_mod.GameError("no_game", "There is no game.")
             elif op == "sit":
                 seat = ev.get("seat")
-                g.sit(m.mid, seat if seat in (0, 1) and not isinstance(seat, bool) else None)
+                g.sit(m.mid, seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 6 else None)
+            elif op == "begin":
+                if not hasattr(g, "begin"):
+                    raise games_mod.GameError("illegal", "This game starts by itself.")
+                g.begin(m.mid)
             elif op == "stand":
                 if g.status() == "playing" and g.seat_of(m.mid) is not None:
                     raise games_mod.GameError("illegal", "Resign first if you want to leave the game.")
@@ -933,7 +937,7 @@ class RoomManager:
         if not isinstance(pub, dict) or room.game is not None:
             return
         try:
-            room.game = games_mod.GameSession.restore(pub, set(room.members))
+            room.game = games_mod.restore_session(pub, set(room.members))
         except (games_mod.GameError, TypeError, ValueError, KeyError, AttributeError):
             room.game = None
 

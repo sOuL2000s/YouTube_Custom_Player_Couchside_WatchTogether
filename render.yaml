@@ -9,6 +9,38 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
+      # Everything below is optional. The full list with explanations is in .env.example ("Add from .env" in Render's
+      # Environment tab imports it in one go). Rows marked sync:false are asked for in the dashboard and never stored in git.
+      - key: MUSIC_REGION
+        value: IN
+      - key: TORRENT_ENGINE
+        value: auto
+      - key: TORRENT_MAX_GB
+        value: "2"
+      - key: TORRENT_MAX_ACTIVE
+        value: "2"
+      - key: TORRENT_IDLE_HOURS
+        value: "3"
+      - key: VOICE_ENGINE
+        value: auto
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false
+      - key: TORRENT_KEY
+        sync: false
     # Search details blocked by YouTube on Render's IPs ("Failed to extract any player response", HTTP 403)? Set YT_COOKIES
     # (see README) or run the backend elsewhere. Playback itself uses YouTube's embedded player and does not depend on this.
     # Optional (fixes "Sign in to confirm you're not a bot" on datacenter IPs):
@@ -16,7 +48,8 @@ services:
     #   YT_PROXY        - e.g. http://user:pass@host:port (residential proxy)
     #   YT_PO_TOKEN / YT_VISITOR_DATA - advanced: a YouTube PO token (see README)
     #   YT_MAX_CONCURRENCY - parallel yt-dlp jobs (default 3)
-    #   Torrents run in each visitor's browser, so this server needs no disk or libtorrent for them.
+    #   Torrents: the server engine (libtorrent) is installed by build.sh when it can be; if not, or if it finds no peers,
+    #   torrents run in each visitor's browser instead. TORRENT_MAX_GB / TORRENT_MAX_ACTIVE keep Render's small disk safe.
     #   WEBTORRENT_TRACKERS - optional comma separated wss:// trackers for those in-browser torrents.
     #   LRCLIB_URL      - optional lyrics API base (default https://lrclib.net).
     #   TURN_URLS + TURN_SECRET (or TURN_USERNAME + TURN_CREDENTIAL) - relay for voice/video/screen share on strict networks.

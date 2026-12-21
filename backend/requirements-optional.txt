@@ -1,0 +1,5 @@
+# Installed by build.sh in a separate step, so a failure here never breaks a deploy.
+# libtorrent: the server-side torrent engine (backend/torrent_server.py). Without it torrents run in the visitor's browser only.
+libtorrent
+# imageio-ffmpeg: a static ffmpeg so formats browsers cannot play (.avi, .wmv, odd .mkv) can be converted while streaming.
+imageio-ffmpeg

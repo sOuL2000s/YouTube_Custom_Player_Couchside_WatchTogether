@@ -14,6 +14,7 @@ import { playItem, enqueue, togglePip, startPlaylist, appendCtxItems } from './p
 import * as mu from './music.js';
 import { openRoomDialog, roomActive } from './roomui.js';
 import { paintPipButtons } from './mini.js';
+import { openDiscover } from './discover.js';
 
 export const PROVIDERS = {
   spotify: { label: 'Spotify', icon: 'music' },
@@ -176,6 +177,7 @@ export function openLinkDialog(prefill = '') {
       h('select', { 'aria-label': 'How Spotify links are played', onChange: (e) => { saveSettings({ spotifyVia: e.target.value }); toast(e.target.value === 'spotify' ? "Spotify links now use Spotify's own player" : 'Spotify links now play in full via YouTube Music'); } },
         h('option', { value: 'youtube', selected: spotifyViaYouTube() }, 'Play the same songs on YouTube Music (full songs, no account)'),
         h('option', { value: 'spotify', selected: !spotifyViaYouTube() }, "Use Spotify's own player (previews unless Premium)"))),
+    h('button', { class: 'btn', type: 'button', onClick: () => { close(); openDiscover('movies'); } }, icon('film', 16), 'Browse free movies, music and games'),
     h('p', { class: 'muted small' }, 'Playlists and albums are converted song by song, so a few songs may not be found. Other sites that do not allow embedding open in a new tab.')));
   m.hidden = false;
   m.onclick = (e) => { if (e.target === m) close(); };

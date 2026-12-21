@@ -4,6 +4,10 @@
 set -u
 pip install -r requirements.txt || exit 1
 
+# OPTIONAL: the server-side torrent engine (libtorrent reaches the normal BitTorrent swarm) and a bundled ffmpeg (plays .avi/.wmv...).
+# If either cannot be installed the deploy still succeeds and torrents simply use the in-browser engine.
+pip install -r requirements-optional.txt || echo "[torrent] optional server engine NOT installed; torrents will run in the browser"
+
 POT_TAG="${POT_TAG:-2.0.2}"       # must match the bgutil-ytdlp-pot-provider version in requirements.txt
 DIR="$(pwd)/bgutil-pot"
 if [ ! -f "$DIR/server/.built" ]; then

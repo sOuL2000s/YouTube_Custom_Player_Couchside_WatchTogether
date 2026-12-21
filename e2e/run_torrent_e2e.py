@@ -8,6 +8,7 @@ No internet needed.
     python e2e/run_torrent_e2e.py [--chrome /usr/bin/google-chrome]
 Needs: playwright, Google Chrome (H.264), ffmpeg, node.
 """
+import os as _os; _os.environ.setdefault("TORRENT_ENGINE", "off")   # these suites test the in-browser engine; the server engine has run_discover_e2e.py
 import argparse, base64, json, os, re, socket, subprocess, sys, tempfile, time
 
 from playwright.sync_api import sync_playwright

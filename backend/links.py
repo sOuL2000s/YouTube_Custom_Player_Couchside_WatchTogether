@@ -47,7 +47,7 @@ _TRACKING = re.compile(r"^(utm_.*|si|fbclid|gclid|igshid|feature|ref|ref_src|ref
 _HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 THUMB_HOSTS = ("i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com", "thumbnail-cdn.spotifycdn.com",
                "seed-mix-image.spotifycdn.com", "t.scdn.co", "i1.sndcdn.com", "a1.sndcdn.com", "i.vimeocdn.com", "static-cdn.jtvnw.net",
-               "clips-media-assets2.twitch.tv", "vod-secure.twitch.tv")
+               "clips-media-assets2.twitch.tv", "vod-secure.twitch.tv", "archive.org")
 
 
 class LinkError(Exception):
@@ -360,6 +360,24 @@ def resolve(text, fetcher=None, getter=None):
             return hit[1]
     fetcher = fetcher or fetch
     getter = getter or http_json
+    pre = None
+    if info["provider"] == "web":
+        import archive as archive_mod                         # an archive.org page: use the item's best playable file instead of the page
+        ident = archive_mod.parse_url(info["url"])
+        if ident:
+            try:
+                got = archive_mod.resolve(ident)
+                if got["media"]:
+                    media_url = got["media"][0]["url"]
+                    pre = {"provider": "media", "url": media_url, "ref": media_url, "kind": "audio" if got["kind"] == "audio" else "video", "id": item_id({"provider": "media", "ref": media_url}),
+                           "title": _clean_text(got["title"], 200), "channel": _clean_text(got["creator"], 120) or "Internet Archive", "thumbnail": got["thumbnail"],
+                           "duration": got["media"][0]["length"], "embeddable": None}
+            except archive_mod.ArchiveError:
+                pre = None
+    if pre:
+        with _cache_lock:
+            _cache[key] = (time.time() + CACHE_TTL, pre)
+        return pre
     out = {"provider": info["provider"], "url": info["url"], "ref": info["ref"], "kind": info["kind"], "id": item_id(info),
            "title": "", "channel": LABELS[info["provider"]], "thumbnail": None, "duration": None, "embeddable": None}
     try:

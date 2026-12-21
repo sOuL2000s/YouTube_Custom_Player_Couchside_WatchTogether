@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """v3 features with in-browser torrents (a seeder page + local WebRTC tracker): resume after reload, torrent controls, library,
 save-to-device, zip download, and phone layout. Usage: python e2e/run_v3_e2e.py [--shots DIR]"""
+import os as _os; _os.environ.setdefault("TORRENT_ENGINE", "off")   # these suites test the in-browser engine; the server engine has run_discover_e2e.py
 import argparse, io, os, socket, subprocess, sys, tempfile, time, zipfile
 from playwright.sync_api import sync_playwright
 
