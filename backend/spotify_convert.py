@@ -22,8 +22,7 @@ import links as links_mod
 import spotify as sp_mod
 import ytmusic
 
-MAX_TRACKS = 300
-CONVERTIBLE = ("track", "album", "playlist")
+CONVERTIBLE = ("track", "album", "playlist")          # no limit on how many songs a list may have
 EMBED = "https://open.spotify.com/embed/{typ}/{sid}"
 _NEXT = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 
@@ -126,7 +125,7 @@ def parse_embed(html_text, typ):
         if t:
             tracks.append(t)
     head = {"title": title, "channel": entity.get("subtitle") or "", "thumbnail": _cover(entity)}
-    return {"head": head, "tracks": tracks[:MAX_TRACKS]}
+    return {"head": head, "tracks": tracks}
 
 
 def _from_embed(typ, sid, fetch):
@@ -151,7 +150,7 @@ def _from_api(typ, sid, api):
         obj = api.call(f"/albums/{sid}", market=api.market)
         rows = list((obj.get("tracks") or {}).get("items") or [])
         nxt = (obj.get("tracks") or {}).get("next")
-        while nxt and len(rows) < MAX_TRACKS:
+        while nxt:
             page = api.call(f"/albums/{sid}/tracks", market=api.market, limit=50, offset=len(rows))
             more = page.get("items") or []
             if not more:
@@ -160,15 +159,16 @@ def _from_api(typ, sid, api):
             nxt = page.get("next")
         tracks = [t for t in (_track(r.get("name"), [a.get("name") for a in r.get("artists") or []], _ms(r.get("duration_ms"))) for r in rows if isinstance(r, dict)) if t]
         head = {"title": obj.get("name") or "Album", "channel": ", ".join(a.get("name") for a in obj.get("artists") or [] if a.get("name")), "thumbnail": sp_mod.best_image(obj.get("images"))}
-        return {"head": head, "tracks": tracks[:MAX_TRACKS]}
-    head_obj = api.call(f"/playlists/{sid}", market=api.market, fields="name,images,owner(display_name),tracks(total)")
+        return {"head": head, "tracks": tracks}
+    # Spotify renamed the playlist endpoints in 2026: /tracks -> /items, and each row's "track" -> "item" (old names
+    # now answer 403 for apps in developer mode). Read both key names so either response shape works.
+    head_obj = api.call(f"/playlists/{sid}", market=api.market, fields="name,images,owner(display_name)")
     tracks, offset = [], 0
-    while len(tracks) < MAX_TRACKS:
-        page = api.call(f"/playlists/{sid}/tracks", market=api.market, limit=100, offset=offset,
-                        fields="items(track(name,type,duration_ms,artists(name),is_local)),next")
+    while True:                                          # every page, however long the list is
+        page = api.call(f"/playlists/{sid}/items", market=api.market, limit=50, offset=offset)
         rows = page.get("items") or []
         for row in rows:
-            r = (row or {}).get("track")
+            r = (row or {}).get("item") or (row or {}).get("track")
             if isinstance(r, dict) and r.get("type", "track") == "track":
                 t = _track(r.get("name"), [a.get("name") for a in r.get("artists") or []], _ms(r.get("duration_ms")))
                 if t:
@@ -177,7 +177,7 @@ def _from_api(typ, sid, api):
         if not rows or not page.get("next"):
             break
     head = {"title": head_obj.get("name") or "Playlist", "channel": (head_obj.get("owner") or {}).get("display_name") or "", "thumbnail": sp_mod.best_image(head_obj.get("images"))}
-    return {"head": head, "tracks": tracks[:MAX_TRACKS]}
+    return {"head": head, "tracks": tracks}
 
 
 def song_list(url, api=None, fetch=None):

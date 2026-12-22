@@ -119,8 +119,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(c["head"]["id"], f"sp_album_{AID}")
 
         pl_head = {"type": "playlist", "id": PID, "name": "PL", "owner": {"display_name": "me"}, "images": []}
-        rows = {"items": [{"track": self.track}, {"track": None}, {"track": {"id": TID, "is_local": True}}, {"track": {**self.track, "type": "episode"}}]}
-        client, _, _ = self.make({"/api/token": {"access_token": "T"}, f"/playlists/{PID}/tracks": rows, f"/playlists/{PID}": pl_head})
+        rows = {"items": [{"item": self.track}, {"item": None}, {"item": {"id": TID, "is_local": True}}, {"item": {**self.track, "type": "episode"}}]}
+        client, _, _ = self.make({"/api/token": {"access_token": "T"}, f"/playlists/{PID}/items": rows, f"/playlists/{PID}": pl_head})
         c = client.collection("playlist", PID)
         self.assertEqual(len(c["items"]), 1)
         with self.assertRaises(sp.SpotifyError):

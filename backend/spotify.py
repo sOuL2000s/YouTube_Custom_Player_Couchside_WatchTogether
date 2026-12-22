@@ -358,10 +358,9 @@ class Spotify:
                     if it:
                         items.append(it)
         elif typ == "playlist":
-            data = self.call(f"/playlists/{sid}/tracks", market=self.market, limit=min(limit, 100),
-                             fields="items(track(id,name,type,duration_ms,artists(name),album(name,images),external_ids(isrc),is_local))")
+            data = self.call(f"/playlists/{sid}/items", market=self.market, limit=min(limit, 50))   # renamed from /tracks in 2026
             for row in data.get("items", []):
-                t = (row or {}).get("track")
+                t = (row or {}).get("item") or (row or {}).get("track")
                 if isinstance(t, dict) and t.get("id") and not t.get("is_local") and t.get("type", "track") == "track":
                     it = item_from_api(t, "track")
                     if it:

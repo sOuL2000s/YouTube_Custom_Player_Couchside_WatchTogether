@@ -115,12 +115,33 @@ class ConvertTests(unittest.TestCase):
             def configured(self): return True
             def call(self, path, **kw):
                 calls.append(path)
-                if path.startswith("/playlists/") and path.endswith("/tracks"):
-                    return {"items": [{"track": {"name": "Alpha", "type": "track", "duration_ms": 180000, "artists": [{"name": "Band"}]}}], "next": None}
+                if path.startswith("/playlists/") and path.endswith("/items"):
+                    return {"items": [{"item": {"name": "Alpha", "type": "track", "duration_ms": 180000, "artists": [{"name": "Band"}]}}], "next": None}
                 return {"name": "Mine", "images": [], "owner": {"display_name": "Me"}}
         r = sc.convert(PLAYLIST, api=Api(), fetch=fake_fetch(b"unused"), search=fake_search)
         self.assertEqual(r["head"]["title"], "Mine")
-        self.assertTrue(any(c.endswith("/tracks") for c in calls))
+        self.assertTrue(any(c.endswith("/items") for c in calls))
+
+    def test_playlist_has_no_song_limit(self):
+        """A long playlist is read page by page to the end (the old cap stopped at 300, and the embed fallback at ~100)."""
+        n = 260
+        pages = []
+
+        class Api:
+            market = "US"
+            def configured(self): return True
+            def call(self, path, **kw):
+                if path.startswith("/playlists/") and path.endswith("/items"):
+                    off, lim = kw.get("offset", 0), kw.get("limit", 100)
+                    rows = [{"item": {"name": f"Song {i}", "type": "track", "duration_ms": 200000, "artists": [{"name": "Band"}]}}
+                            for i in range(off, min(off + lim, n))]
+                    pages.append(off)
+                    return {"items": rows, "next": "more" if off + len(rows) < n else None}
+                return {"name": "Big", "images": [], "owner": {"display_name": "Me"}}
+        sc._lists.data.clear()
+        r = sc.convert(PLAYLIST, offset=0, limit=15, api=Api(), fetch=fake_fetch(b"unused"), search=fake_search)
+        self.assertEqual(r["total"], n)
+        self.assertGreater(len(pages), 1)
 
         class Refuses(Api):
             def call(self, path, **kw):
