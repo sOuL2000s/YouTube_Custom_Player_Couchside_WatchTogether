@@ -12,6 +12,7 @@ out of sync). Each room has at most one game; two people sit at the board, every
 Public state is plain JSON (also used to bring a game back after the free host restarted the server).
 """
 import re
+import bots as bots_mod
 import secrets
 from collections import Counter
 
@@ -893,7 +894,7 @@ class GameSession:
         g = cls(pub["kind"], engine)
         seats = pub.get("seats")
         if isinstance(seats, list) and len(seats) == 2:
-            g.seats = [s if isinstance(s, str) and s in members else None for s in seats]
+            g.seats = [s if isinstance(s, str) and (s in members or bots_mod.is_bot(s)) else None for s in seats]
         if isinstance(pub.get("id"), str) and re.match(r"^[0-9a-f]{8}$", pub["id"]):
             g.id = pub["id"]
         wins = pub.get("wins")

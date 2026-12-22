@@ -4,6 +4,7 @@
 import { h } from './util.js';
 import { sendGame, memberName } from './room.js';
 import { toast } from './toast.js';
+import { botControls } from './botcontrols.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const svg = (tag, attrs = {}, ...kids) => {
@@ -279,6 +280,7 @@ export function partyView(g, me, repaint) {
       controls.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg', disabled: seated < g.min, onClick: () => sendGame('begin').then((r) => r && r.ok === false && toast(r.message || 'Could not start.')) }, seated < g.min ? `Start (needs ${g.min} players)` : 'Start the game'));
     }
     status = me < 0 ? 'Take a colour to join in.' : g.host === me ? `${seated} at the table. Start whenever everybody is here.` : 'Waiting for the first player to start the game.';
+    controls.append(botControls(g));
     if (me >= 0) controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('stand') }, 'Leave seat'));
     controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('close') }, 'Back to games'));
     return h('div', { class: 'pg-wrap' }, h('div', { class: 'gm-status', role: 'status' }, status), seats, controls,

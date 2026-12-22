@@ -13,6 +13,7 @@ Engines work with seat numbers directly: Engine(seats=[0, 2], rng=...) -> turn_s
 outcome() -> ("finished", winner) | None, public(), restore(pub).
 """
 import random
+import bots as bots_mod
 import re
 import secrets
 
@@ -971,7 +972,7 @@ class PartySession:
         g = cls(kind, engine)
         seats = pub.get("seats")
         if isinstance(seats, list) and len(seats) == g.cls.MAX:
-            g.seats = [s if isinstance(s, str) and s in members else None for s in seats]
+            g.seats = [s if isinstance(s, str) and (s in members or bots_mod.is_bot(s)) else None for s in seats]
         if isinstance(pub.get("id"), str) and re.match(r"^[0-9a-f]{8}$", pub["id"]):
             g.id = pub["id"]
         wins = pub.get("wins")

@@ -44,6 +44,8 @@ import time
 import urllib.parse
 
 import games as games_mod
+import bots as bots_mod
+import traceback
 import links as links_mod
 import voice as voice_mod
 
@@ -285,6 +287,7 @@ class Room:
         self.board = []                   # whiteboard strokes (see _ev_draw)
         self.board_points = 0
         self.game = None                  # GameSession (see games.py) or None
+        self._bot_timer = None            # pending bot move, see _schedule_bots
 
     # ------------------------------------------------------------ helpers --
     def position(self, at_ms=None):
@@ -732,10 +735,41 @@ class Room:
         if self.game is None:
             return None
         names = {x.mid: x.name for x in self.members.values()}
+        for s in self.game.seats:
+            if bots_mod.is_bot(s):
+                names[s] = bots_mod.display_name(s)
         return self.game.public(names)
 
     def _game_push(self):
         self.broadcast("game", {"game": self.game_public()})
+        self._schedule_bots()
+
+    def _schedule_bots(self):
+        """Arm one timer for the next bot move while a game with bots is running."""
+        if self._bot_timer is not None:
+            self._bot_timer.cancel()
+            self._bot_timer = None
+        g = self.game
+        if g is None or not any(bots_mod.is_bot(s) for s in g.seats) or g.status() != "playing":
+            return
+        t = threading.Timer(bots_mod.delay(), self._bot_tick)
+        t.daemon = True
+        self._bot_timer = t
+        t.start()
+
+    def _bot_tick(self):
+        with self.lock:
+            self._bot_timer = None
+            g = self.game
+            if g is None:
+                return
+            try:
+                acted = bots_mod.step(g)
+            except Exception:
+                traceback.print_exc()
+                acted = False
+            if acted:
+                self._game_push()
 
     def _game_member_left(self, mid):
         g = self.game
@@ -747,7 +781,7 @@ class Room:
             except games_mod.GameError:
                 pass
         g.stand(mid)
-        if not any(g.seats) and g.status() != "playing":
+        if not any(s and not bots_mod.is_bot(s) for s in g.seats):   # bots never keep a room's game alive alone
             self.game = None
         if self.members:
             self._game_push()
@@ -778,6 +812,21 @@ class Room:
                 if g.status() == "playing" and g.seat_of(m.mid) is not None:
                     raise games_mod.GameError("illegal", "Resign first if you want to leave the game.")
                 g.stand(m.mid)
+            elif op == "bot_add":
+                if g.status() == "playing":
+                    raise games_mod.GameError("busy", "A game is in progress.")
+                level = ev.get("level")
+                if level not in bots_mod.LEVELS:
+                    raise games_mod.GameError("bad_level", "Unknown bot level.")
+                seat = ev.get("seat")
+                g.sit(bots_mod.make_id(level), seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 6 else None)
+            elif op == "bot_remove":
+                if g.status() == "playing":
+                    raise games_mod.GameError("busy", "A game is in progress.")
+                mid = ev.get("mid")
+                if not bots_mod.is_bot(mid) or g.seat_of(mid) is None:
+                    raise games_mod.GameError("no_bot", "No such bot.")
+                g.stand(mid)
             elif op == "move":
                 g.move(m.mid, ev.get("move"))
             elif op == "resign":

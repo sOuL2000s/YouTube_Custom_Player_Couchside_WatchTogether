@@ -10,6 +10,7 @@ import { R, sendGame, sendChat, memberName } from './room.js';
 import { apiPost } from './api.js';
 import { toast } from './toast.js';
 import { partyView } from './partygames.js';
+import { botControls } from './botcontrols.js';
 import { openDiscover } from './discover.js';
 
 const G = { open: false, built: false, sel: null, promo: null, lichess: null, busy: false, lastKind: null, unseen: false };
@@ -218,6 +219,7 @@ function gameView() {
   }
   if (over && me >= 0) controls.append(h('button', { type: 'button', class: 'btn btn-primary', onClick: () => sendGame('rematch') }, 'Rematch (swap sides)'));
   if (!playing) controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('close') }, 'Back to games'));
+  if (!playing) controls.append(botControls(g));
   if (!playing && me >= 0 && !over) controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('stand') }, 'Leave seat'));
 
   const bottom = me === 1 ? 1 : 0;                    // my side is at the bottom; spectators see White at the bottom
