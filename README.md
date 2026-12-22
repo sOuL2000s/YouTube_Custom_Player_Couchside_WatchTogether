@@ -67,7 +67,7 @@ Press **b** or the pencil button. Everyone in the room draws on the same 16:9 sh
 - Tools (keys while the board is open): pen `p`, highlighter `h`, eraser `e`, line `l`, arrow `a`, rectangle `r`, ellipse `o`, text `t`; `[` and `]` change the brush size. 10 colours plus a colour picker.
 - **Undo / redo** (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`) only affect *your own* strokes. **Clear** empties the board for everybody and asks twice. **Save** downloads a PNG.
 - You see everyone's pointer with their name. While the board is open the video keeps playing and the call bar stays available, so you can talk and sketch at the same time.
-- The board is stored in the room on the server (up to 3,000 strokes), is deleted with the room, and survives a server restart as long as somebody stays connected. Works with mouse, touch and pen.
+- The board is stored in the room on the server (no stroke limit), is deleted with the room, and survives a server restart as long as somebody stays connected. Works with mouse, touch and pen.
 
 > **About picture-in-picture:** YouTube's embedded player lives in a cross-origin iframe, so browsers do not allow a true OS-level PiP window for it. The miniplayer is an in-page floating player that keeps playing while you browse the app.
 

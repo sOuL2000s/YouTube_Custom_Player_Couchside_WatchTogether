@@ -451,13 +451,13 @@ def sections(resp, fallback_artist=None):
 
 def home(region="US"):
     resp = call("browse", {"browseId": "FEmusic_home"}, region)
-    return {"sections": [s for s in sections(resp) if s["title"]][:12]}
+    return {"sections": [s for s in sections(resp) if s["title"]]}
 
 
 def new_releases(region="US"):
     resp = call("browse", {"browseId": "FEmusic_new_releases_albums"}, region)
     items = [i for i in collect_items(resp) if i["kind"] == "album"]
-    return {"items": items[:30]}
+    return {"items": items}
 
 
 # --------------------------------------------------------------------------- #
@@ -515,8 +515,8 @@ def parse_artist(resp, browse_id):
         "singles": [i for s in singles for i in s["items"] if i["kind"] == "album"],
         "singles_more": next((s["more"] for s in singles if s.get("more")), None),
         "videos": [i for s in videos for i in s["items"] if i["kind"] == "video"],
-        "related": [i for s in others for i in s["items"] if i["kind"] == "artist"][:20],
-        "playlists": [i for s in others for i in s["items"] if i["kind"] == "mplaylist"][:12],
+        "related": [i for s in others for i in s["items"] if i["kind"] == "artist"],
+        "playlists": [i for s in others for i in s["items"] if i["kind"] == "mplaylist"],
         "radio": radio, "play_video": play_vid,
     }
 
@@ -612,7 +612,7 @@ def playlist(list_id, region="US", token=None):
             "thumbnail": head["thumbnail"], "items": items, "next": next_token(resp), "kind": "mplaylist"}
 
 
-def all_playlist_songs(list_id, region="US", limit=500, max_pages=12):
+def all_playlist_songs(list_id, region="US", limit=float("inf"), max_pages=float("inf")):
     first = playlist(list_id, region)
     items, tok, pages = list(first["items"]), first["next"], 1
     while tok and len(items) < limit and pages < max_pages:
@@ -624,11 +624,11 @@ def all_playlist_songs(list_id, region="US", limit=500, max_pages=12):
         items.extend(i for i in more["items"] if i["id"] not in known)
         tok = more["next"]
         pages += 1
-    first["items"], first["next"] = items[:limit], None
+    first["items"], first["next"] = items, None
     return first
 
 
-def artist_songs(browse_id, region="US", limit=500):
+def artist_songs(browse_id, region="US", limit=float("inf")):
     """Every song of an artist, for 'Shuffle all'.
 
     1. the artist's own "Songs" list (what music.youtube.com shows under *Songs → See all*);
@@ -644,7 +644,7 @@ def artist_songs(browse_id, region="US", limit=500):
         except MusicError:
             songs = []
     if len(songs) < 8:
-        album_ids = [a["id"] for a in (page["albums"] + page["singles"])][:24]
+        album_ids = [a["id"] for a in (page["albums"] + page["singles"])]
 
         def one(aid):
             try:
@@ -668,7 +668,7 @@ def artist_songs(browse_id, region="US", limit=500):
         if not s.get("artist_id"):
             s["artist_id"] = bid
         out.append(s)
-    return {"artist": {"id": bid, "name": page["name"], "thumbnail": page["thumbnail"]}, "items": out[:limit]}
+    return {"artist": {"id": bid, "name": page["name"], "thumbnail": page["thumbnail"]}, "items": out}
 
 
 # --------------------------------------------------------------------------- #
@@ -703,7 +703,7 @@ def parse_panel_video(r):
             "music": True, "label": "song"}
 
 
-def radio(video_id, region="US", limit=40):
+def radio(video_id, region="US", limit=float("inf")):
     """Songs YouTube Music would play after ``video_id`` (its automatic radio), the seed song first."""
     if not VIDEO_ID_RE.match(video_id or ""):
         raise MusicError("That is not a video id")
@@ -717,7 +717,7 @@ def radio(video_id, region="US", limit=40):
             out.append(it)
     if not out:
         raise MusicError("Radio was empty")
-    return {"items": out[:limit]}
+    return {"items": out}
 
 
 # --------------------------------------------------------------------------- #

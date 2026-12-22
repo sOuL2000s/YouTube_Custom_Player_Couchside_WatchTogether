@@ -163,16 +163,11 @@ class Whiteboard(Base):
         self.ev(1, "draw", op="add", stroke={**self.stroke(), "pts": [3, 4]})
         self.assertEqual(len(self.room.board), 1)
 
-    def test_limits_drop_oldest(self):
-        old = rooms.BOARD_MAX_STROKES
-        rooms.BOARD_MAX_STROKES = 5
-        try:
-            for i in range(8):
-                self.ev(0, "draw", op="add", stroke={**self.stroke(f"id{i:06d}"), "pts": [i, i]})
-        finally:
-            rooms.BOARD_MAX_STROKES = old
-        self.assertEqual([s["id"] for s in self.room.board], [f"id{i:06d}" for i in range(3, 8)])
-        self.assertEqual(self.room.board_points, 10)
+    def test_no_board_cap_keeps_every_stroke(self):
+        for i in range(8):
+            self.ev(0, "draw", op="add", stroke={**self.stroke(f"id{i:06d}"), "pts": [i, i]})
+        self.assertEqual([s["id"] for s in self.room.board], [f"id{i:06d}" for i in range(8)])
+        self.assertEqual(self.room.board_points, 16)              # 8 strokes x 2 values each
 
     def test_cursor_is_relayed_not_stored(self):
         self.ev(0, "draw", op="cursor", x=5000, y=-4)

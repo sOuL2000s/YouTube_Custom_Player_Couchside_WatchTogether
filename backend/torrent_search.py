@@ -212,7 +212,7 @@ class YTS(Provider):
     mirrors = ["https://yts.mx", "https://yts.lt", "https://yts.am"]
 
     def request_url(self, base, query, video_only):
-        return f"{base}/api/v2/list_movies.json?query_term={urllib.parse.quote(query)}&limit=20&sort_by=seeds"
+        return f"{base}/api/v2/list_movies.json?query_term={urllib.parse.quote(query)}&sort_by=seeds"
 
     def parse(self, body, base):
         try:
@@ -415,7 +415,7 @@ def search(query, sources=None, video_only=True, timeout=9):
     results = sorted(merged.values(), key=lambda r: (r["seeders"], r["size"]), reverse=True)
     order = {p.name: i for i, p in enumerate(PROVIDERS)}
     status.sort(key=lambda s: order.get(s["source"], 99))
-    return {"query": query, "results": results[:150], "sources": status}
+    return {"query": query, "results": results, "sources": status}
 
 
 def resolve(source, ref):

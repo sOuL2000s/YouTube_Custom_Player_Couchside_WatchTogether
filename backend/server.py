@@ -733,11 +733,12 @@ def dedupe(items):
 
 
 def int_param(params, name, default, lo, hi):
+    """hi=None means no upper bound."""
     try:
         v = int(params.get(name, default))
     except (TypeError, ValueError):
         v = default
-    return max(lo, min(hi, v))
+    return max(lo, v) if hi is None else max(lo, min(hi, v))
 
 
 # --------------------------------------------------------------------------- #
@@ -1095,7 +1096,7 @@ def api_playlist(p):
     if seed and not VIDEO_ID_RE.match(seed):
         seed = None
     start = int_param(p, "start", 1, 1, 100000)
-    limit = int_param(p, "limit", 100, 1, 200)
+    limit = int_param(p, "limit", 100, 1, None)
     url = playlist_url(list_id, seed)
     is_mix = list_id.startswith("RD")
 
@@ -1171,7 +1172,7 @@ def api_channel(p):
     base = channel_base(p.get("ref") or p.get("url") or "")
     tab = CHANNEL_TABS.get((p.get("tab") or "videos").lower(), "videos")
     start = int_param(p, "start", 1, 1, 100000)
-    limit = int_param(p, "limit", 30, 1, 100)
+    limit = int_param(p, "limit", 30, 1, None)
 
     def produce():
         try:
@@ -1214,7 +1215,7 @@ def api_related(p):
     vid = (p.get("id") or "").strip()
     title = p.get("title") or ""
     uploader = p.get("uploader") or ""
-    limit = int_param(p, "limit", 15, 1, 30)
+    limit = int_param(p, "limit", 15, 1, None)
     if vid and not VIDEO_ID_RE.match(vid):
         vid = ""
     seed_is_variant = is_variant(title)
@@ -1292,7 +1293,7 @@ def api_comments(p):
     if not VIDEO_ID_RE.match(vid):
         raise ApiError(400, "bad_id", "Invalid video id.")
     sort = "new" if (p.get("sort") or "top") == "new" else "top"
-    limit = int_param(p, "limit", 20, 1, 50)
+    limit = int_param(p, "limit", 20, 1, None)
 
     def produce():
         # 1) the page + InnerTube route: two quick requests, no yt-dlp slot needed
@@ -1357,7 +1358,7 @@ def api_feed(p):
     ids = [c for c in (p.get("channels") or "").split(",") if c]
     if not ids:
         raise ApiError(400, "no_channels", "Pass ?channels= with comma-separated channel ids.")
-    return FEEDS.latest(ids, limit=int_param(p, "limit", 120, 1, 300), per_channel=int_param(p, "per", 6, 1, 15))
+    return FEEDS.latest(ids)
 
 
 # ---- the home page ------------------------------------------------------------ #
@@ -1406,7 +1407,7 @@ def _good_for_home(items, topic):
 
 
 def _home_rss(topic):
-    items = FEEDS.latest(topic["channels"], limit=48, per_channel=8)["items"]
+    items = FEEDS.latest(topic["channels"])["items"]
     return _good_for_home(items, topic)
 
 
@@ -1690,7 +1691,7 @@ def _artist_fallback(ref):
     name = re.sub(r"\s*-\s*Topic$", "", info.get("title") or "")
     songs = [_music_song_from_video(v) for v in info.get("items", []) if v["kind"] == "video"]
     return {"id": ref, "name": name, "description": info.get("description") or "", "subscribers": "", "listeners": "",
-            "thumbnail": info.get("avatar"), "songs": songs[:20], "songs_playlist": None, "albums": [], "albums_more": None,
+            "thumbnail": info.get("avatar"), "songs": songs, "songs_playlist": None, "albums": [], "albums_more": None,
             "singles": [], "singles_more": None, "videos": [], "related": [], "playlists": [], "radio": None,
             "play_video": None, "degraded": True}
 
@@ -1708,7 +1709,7 @@ def api_music_artist(p):
 def api_music_artist_songs(p):
     """Every song of an artist (for "Shuffle all"); the client shuffles."""
     bid = (p.get("id") or "").strip()
-    limit = int_param(p, "limit", 400, 20, 1000)
+    limit = int_param(p, "limit", 400, 20, None)
     try:
         return MUSIC_CACHE.get(("songs", bid, limit), lambda: ytmusic.artist_songs(bid, MUSIC_REGION, limit))
     except ytmusic.MusicError as exc:
@@ -1727,7 +1728,7 @@ def api_music_album(p):
 def api_music_playlist(p):
     lid = (p.get("id") or "").strip()
     try:
-        return MUSIC_CACHE.get(("pl", lid), lambda: ytmusic.all_playlist_songs(lid, MUSIC_REGION, int_param(p, "limit", 300, 10, 500)))
+        return MUSIC_CACHE.get(("pl", lid), lambda: ytmusic.all_playlist_songs(lid, MUSIC_REGION, int_param(p, "limit", 300, 10, None)))
     except ytmusic.MusicError:
         data = api_playlist({"list": lid, "limit": "100"})          # yt-dlp can read it too
         return {"id": lid, "title": data.get("title"), "channel": data.get("channel"), "thumbnail": data.get("thumbnail"),
@@ -1826,7 +1827,7 @@ def _music_gather(profile):
 
 def api_music_foryou(body):
     profile = recommend_mod.clean_music_profile((body or {}).get("profile"))
-    limit = max(6, min(48, int((body or {}).get("limit") or 30)))
+    limit = max(6, int((body or {}).get("limit") or 30))
     gathered = swr(("mforyou", recommend_mod.music_key(profile)), 300, lambda: _music_gather(profile))
     pools = gathered["pools"]
     if not any(items for _, _, items, _ in pools):
@@ -1843,7 +1844,7 @@ def api_music_foryou(body):
     for a in gathered["discover"]:
         if a["id"] not in own and a["id"] not in {d["id"] for d in discover} and a["title"].lower() not in blocked:
             discover.append(a)
-    return {"songs": songs, "albums": albums[:12], "artists": gathered["artists"][:10], "discover": discover[:10],
+    return {"songs": songs, "albums": albums, "artists": gathered["artists"], "discover": discover,
             "cold": recommend_mod.music_is_cold(profile)}
 
 
@@ -1869,7 +1870,7 @@ def _gather_foryou(profile):
     jobs = []                                                       # (source, hint, callable)
     ch_ids = [c["id"] for c in profile["channels"] if c["id"]][:8]
     if ch_ids:
-        jobs.append(("channel", None, lambda: FEEDS.latest(ch_ids, limit=60, per_channel=4).get("items", [])))
+        jobs.append(("channel", None, lambda: FEEDS.latest(ch_ids).get("items", [])))
     for seed in profile["seeds"][:2]:
         jobs.append(("related", seed["title"] or seed["channel"],
                      lambda s=seed: api_related({"id": s["id"], "title": s["title"], "uploader": s["channel"], "limit": "12"}).get("items", [])))
@@ -1892,7 +1893,7 @@ def _gather_foryou(profile):
 
 def api_foryou(body):
     profile = recommend_mod.clean_profile((body or {}).get("profile"))
-    limit = max(6, min(48, int((body or {}).get("limit") or 30)))
+    limit = max(6, int((body or {}).get("limit") or 30))
     key = ("foryou", recommend_mod.profile_key(profile), limit)
 
     # the cache holds candidates for everybody with the same taste; "seen" differs per person, so re-rank each time

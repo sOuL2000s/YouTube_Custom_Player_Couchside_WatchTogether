@@ -357,7 +357,7 @@ class Chess:
         g = cls(fen)
         hist = pub.get("history")
         if isinstance(hist, list):
-            g.history = [str(x)[:12] for x in hist[-400:]]
+            g.history = [str(x)[:12] for x in hist]
         last = pub.get("last")
         if isinstance(last, list) and len(last) == 2 and all(isinstance(x, str) and re.match(r"^[a-h][1-8]$", x) for x in last):
             g.last = (sq_index(last[0]), sq_index(last[1]))

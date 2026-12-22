@@ -15,7 +15,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 FEED_URL = "https://www.youtube.com/feeds/videos.xml?channel_id={}"
-MAX_CHANNELS_PER_REQUEST = 60
 CACHE_SECONDS = 600
 FETCH_TIMEOUT = 8
 WORKERS = 8
@@ -114,14 +113,13 @@ class FeedService:
             self._cache[channel_id] = (now + CACHE_SECONDS, videos)
         return videos
 
-    def latest(self, channel_ids, limit=120, per_channel=6):
+    def latest(self, channel_ids, limit=None, per_channel=None):
         seen, ids = set(), []
         for c in channel_ids:
             c = (c or "").strip()
             if CHANNEL_ID_RE.match(c) and c not in seen:
                 seen.add(c)
                 ids.append(c)
-        ids = ids[:MAX_CHANNELS_PER_REQUEST]
         items, failed = [], 0
         if ids:
             with ThreadPoolExecutor(max_workers=min(WORKERS, len(ids))) as pool:
@@ -129,6 +127,6 @@ class FeedService:
                     if videos is None:
                         failed += 1
                     else:
-                        items.extend(videos[:per_channel])
+                        items.extend(videos if per_channel is None else videos[:per_channel])
         items.sort(key=lambda v: v.get("timestamp") or 0, reverse=True)
-        return {"items": items[:limit], "channels": len(ids), "failed": failed}
+        return {"items": items if limit is None else items[:limit], "channels": len(ids), "failed": failed}

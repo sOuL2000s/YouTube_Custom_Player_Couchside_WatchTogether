@@ -831,7 +831,7 @@ class Business(_Base):
             g.votes = [v for v in (pub.get("votes") or []) if v in seats]
             w = pub.get("winner")
             g.winner = w if w in seats else None
-            g.history = [str(x)[:140] for x in (pub.get("log") or [])][-8:] or g.history
+            g.history = [str(x)[:140] for x in (pub.get("log") or [])] or g.history
             return g
         except (KeyError, TypeError, ValueError, AttributeError):
             raise GameError("bad_state", "Invalid game.")

@@ -19,7 +19,6 @@ STOP = frozenset("""a an and are as at be but by for from has have how i in is i
 them then there these they this to us was we were what when where which who why will with you your official video videos
 new full hd 4k live part episode ep vs via feat ft amp lyrics lyric audio trailer""".split())
 
-MAX_CHANNELS, MAX_TERMS, MAX_SEEDS, MAX_SEEN, MAX_BLOCKED = 15, 15, 5, 400, 200
 
 
 def tokens(text):
@@ -45,30 +44,30 @@ def clean_profile(raw):
     """Whatever the browser sent -> a small, well-formed profile. Never raises."""
     raw = raw if isinstance(raw, dict) else {}
     channels = []
-    for c in (raw.get("channels") or [])[:MAX_CHANNELS * 2]:
+    for c in (raw.get("channels") or []):
         if not isinstance(c, dict):
             continue
         cid = c.get("id") if isinstance(c.get("id"), str) and CHANNEL_ID_RE.match(c["id"]) else None
         name = _s(c.get("name"), 80)
         if cid or name:
             channels.append({"id": cid, "name": name, "w": _num(c.get("w"), 0, 1000)})
-    channels = sorted([c for c in channels if c["w"] > 0], key=lambda c: -c["w"])[:MAX_CHANNELS]
+    channels = sorted([c for c in channels if c["w"] > 0], key=lambda c: -c["w"])
     terms = []
-    for t in (raw.get("terms") or [])[:MAX_TERMS * 2]:
+    for t in (raw.get("terms") or []):
         if isinstance(t, dict) and _s(t.get("t"), 40):
             terms.append({"t": _s(t.get("t"), 40).lower(), "w": _num(t.get("w"), 0, 1000)})
-    terms = sorted([t for t in terms if t["w"] > 0], key=lambda t: -t["w"])[:MAX_TERMS]
+    terms = sorted([t for t in terms if t["w"] > 0], key=lambda t: -t["w"])
     seeds = []
-    for s in (raw.get("seeds") or [])[:MAX_SEEDS]:
+    for s in (raw.get("seeds") or []):
         if isinstance(s, dict) and isinstance(s.get("id"), str) and VIDEO_ID_RE.match(s["id"]):
             seeds.append({"id": s["id"], "title": _s(s.get("title"), 120), "channel": _s(s.get("channel"), 80)})
 
-    def ids(key, cap):
-        return [i for i in (raw.get(key) or [])[:cap] if isinstance(i, str) and VIDEO_ID_RE.match(i)]
+    def ids(key):
+        return [i for i in (raw.get(key) or []) if isinstance(i, str) and VIDEO_ID_RE.match(i)]
 
-    blocked = [_s(x, 80).lower() for x in (raw.get("blocked_channels") or [])[:MAX_BLOCKED] if _s(x, 80)]
-    return {"channels": channels, "terms": terms, "seeds": seeds, "seen": ids("seen", MAX_SEEN),
-            "dismissed": ids("dismissed", MAX_BLOCKED), "blocked_channels": blocked,
+    blocked = [_s(x, 80).lower() for x in (raw.get("blocked_channels") or []) if _s(x, 80)]
+    return {"channels": channels, "terms": terms, "seeds": seeds, "seen": ids("seen"),
+            "dismissed": ids("dismissed"), "blocked_channels": blocked,
             "plays": int(_num(raw.get("plays"), 0, 1e7))}
 
 
@@ -158,7 +157,7 @@ def score(profile, cand, source, now, hint=None):
     return s, reason
 
 
-def rank(profile, pools, now, limit=30, explore_every=7):
+def rank(profile, pools, now, limit=float("inf"), explore_every=7):
     """pools: [(source, hint, [candidate, ...]), ...] -> up to `limit` items, each with "reason".
 
     * the same video from several sources keeps its best score
@@ -234,14 +233,13 @@ def rank(profile, pools, now, limit=30, explore_every=7):
 #    "artist"  - top songs of the artists you listen to most        "related" - songs of artists *similar* to them
 #    "radio"   - YouTube Music's automatic radio for songs you played lately      "charts" - what's popular (cold start)
 # --------------------------------------------------------------------------- #
-MAX_ARTISTS = 12
 ARTIST_ID_RE = re.compile(r"^(?:UC[A-Za-z0-9_-]{20,30}|MPLA[A-Za-z0-9_-]{8,40})$")
 
 
 def clean_music_profile(raw):
     raw = raw if isinstance(raw, dict) else {}
     artists = []
-    for a in (raw.get("artists") or [])[:MAX_ARTISTS * 2]:
+    for a in (raw.get("artists") or []):
         if not isinstance(a, dict):
             continue
         aid = a.get("id") if isinstance(a.get("id"), str) and ARTIST_ID_RE.match(a["id"]) else None
@@ -249,15 +247,15 @@ def clean_music_profile(raw):
         w = _num(a.get("w"), 0, 1000)
         if (aid or name) and w > 0:
             artists.append({"id": aid, "name": name, "w": w})
-    artists = sorted(artists, key=lambda a: -a["w"])[:MAX_ARTISTS]
+    artists = sorted(artists, key=lambda a: -a["w"])
     seeds = [{"id": s["id"], "title": _s(s.get("title"), 120), "channel": _s(s.get("channel"), 80)}
-             for s in (raw.get("seeds") or [])[:MAX_SEEDS] if isinstance(s, dict) and isinstance(s.get("id"), str) and VIDEO_ID_RE.match(s["id"])]
+             for s in (raw.get("seeds") or []) if isinstance(s, dict) and isinstance(s.get("id"), str) and VIDEO_ID_RE.match(s["id"])]
 
-    def ids(key, cap):
-        return [i for i in (raw.get(key) or [])[:cap] if isinstance(i, str) and VIDEO_ID_RE.match(i)]
+    def ids(key):
+        return [i for i in (raw.get(key) or []) if isinstance(i, str) and VIDEO_ID_RE.match(i)]
 
-    blocked = [_s(x, 80).lower() for x in (raw.get("blocked_artists") or [])[:MAX_BLOCKED] if _s(x, 80)]
-    return {"artists": artists, "seeds": seeds, "seen": ids("seen", MAX_SEEN), "dismissed": ids("dismissed", MAX_BLOCKED),
+    blocked = [_s(x, 80).lower() for x in (raw.get("blocked_artists") or []) if _s(x, 80)]
+    return {"artists": artists, "seeds": seeds, "seen": ids("seen"), "dismissed": ids("dismissed"),
             "blocked_artists": blocked, "plays": int(_num(raw.get("plays"), 0, 1e7))}
 
 
@@ -291,7 +289,7 @@ def _artist_match(profile, cand):
     return None
 
 
-def rank_music(profile, pools, limit=30, explore_every=6):
+def rank_music(profile, pools, limit=float("inf"), explore_every=6):
     """pools: [(source, hint, [song, ...], weight 0..1), ...] -> up to ``limit`` songs, each with a "reason".
 
     * the same song from several sources keeps its best score; dismissed songs and blocked artists never appear

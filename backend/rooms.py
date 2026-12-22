@@ -61,15 +61,11 @@ GRACE_SECONDS = 25            # how long a dropped connection may take to come b
 EMPTY_ROOM_TTL = 6 * 3600     # an empty room stays joinable for 6 h (people can come back to the same link)
 CHAT_KEEP = 200
 CHAT_SNAPSHOT = 100
-MAX_QUEUE = 2000              # sanity limit, far beyond any real use
 MAX_BODY = 256 * 1024
 RATES = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
 
 # whiteboard: a fixed virtual canvas so every screen draws the same picture, whatever its size
 BOARD_W, BOARD_H = 1600, 900
-BOARD_MAX_STROKES = 3000
-BOARD_MAX_POINTS = 300_000            # all strokes together; the oldest are dropped first
-STROKE_MAX_POINTS = 8000              # one stroke (x,y pairs counted as 2)
 BOARD_TOOLS = ("pen", "marker", "eraser", "line", "arrow", "rect", "ellipse", "text")
 SHAPE_TOOLS = ("line", "arrow", "rect", "ellipse")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -197,7 +193,7 @@ def clean_points(raw):
     if not isinstance(raw, list):
         return []
     out = []
-    for i, v in enumerate(raw[:STROKE_MAX_POINTS]):
+    for i, v in enumerate(raw):
         out.append(int(round(_num(v, 0, BOARD_W if i % 2 == 0 else BOARD_H))))
     if len(out) % 2:
         out.pop()
@@ -541,7 +537,7 @@ class Room:
         if not isinstance(raw, list):
             raise RoomError(400, "bad_items", "Nothing to add.")
         items = []
-        for r in raw[:500]:
+        for r in raw:
             it = sanitize_item(r)
             if it:
                 it["qid"] = secrets.token_hex(5)
@@ -550,8 +546,6 @@ class Room:
                 items.append(it)
         if not items:
             return {"ok": True, "added": 0}
-        room_left = MAX_QUEUE - len(self.queue)
-        items = items[:max(0, room_left)]
         if ev.get("next"):
             self.queue[0:0] = items
         else:
@@ -683,11 +677,6 @@ class Room:
         return {"ok": True}
 
     # ---- whiteboard
-    def _board_trim(self):
-        while self.board and (len(self.board) > BOARD_MAX_STROKES or self.board_points > BOARD_MAX_POINTS):
-            old = self.board.pop(0)
-            self.board_points -= len(old["pts"])
-
     def _find_stroke(self, sid):
         for st in reversed(self.board):
             if st["id"] == sid:
@@ -718,7 +707,6 @@ class Room:
             st["done"] = op == "add"
             self.board.append(st)
             self.board_points += len(st["pts"])
-            self._board_trim()
             self.broadcast("draw", {"op": op, "stroke": st})
             return {"ok": True}
         if op in ("pts", "end"):
@@ -730,15 +718,12 @@ class Room:
                 if st["tool"] in SHAPE_TOOLS:
                     self.board_points += len(pts) - len(st["pts"])
                     st["pts"] = pts[:4]                          # a shape is "from -> to": always replaced, never grown
-                elif len(st["pts"]) + len(pts) <= STROKE_MAX_POINTS:
+                else:
                     st["pts"].extend(pts)
                     self.board_points += len(pts)
-                else:
-                    pts = []
             if op == "end":
                 st["done"] = True
             self.broadcast("draw", {"op": op, "id": st["id"], "mid": m.mid, "pts": pts, "replace": st["tool"] in SHAPE_TOOLS})
-            self._board_trim()
             return {"ok": True}
         raise RoomError(400, "bad_draw", "Unknown drawing operation.")
 
@@ -946,13 +931,12 @@ class RoomManager:
         """After a server restart the first returning client hands back the drawing it still has."""
         if not isinstance(strokes, list) or room.board:
             return
-        for raw in strokes[:BOARD_MAX_STROKES]:
+        for raw in strokes:
             st = sanitize_stroke(raw, raw.get("mid") if isinstance(raw, dict) and isinstance(raw.get("mid"), str) and re.match(r"^[0-9a-f]{10}$", raw["mid"]) else "0" * 10)
             if st is not None and room._find_stroke(st["id"]) is None:
                 st["done"] = True
                 room.board.append(st)
                 room.board_points += len(st["pts"])
-        room._board_trim()
 
     @staticmethod
     def _seed(room, state, items, added_by=None):
@@ -969,7 +953,7 @@ class RoomManager:
                         room.state["list"] = {"id": lst["id"], "index": _int_or_none(lst.get("index"), 0, 10 ** 6)}
                     room.state["rev"] += 1
             if isinstance(items, list) and not room.queue:
-                for r in items[:MAX_QUEUE]:
+                for r in items:
                     it = sanitize_item(r)
                     if it:
                         it["qid"] = secrets.token_hex(5)

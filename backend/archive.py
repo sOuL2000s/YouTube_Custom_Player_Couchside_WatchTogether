@@ -30,7 +30,6 @@ VIDEO_FMT = ("h.264", "h.264 hd", "mpeg4", "512kb mpeg4", "ogg video", "webm")
 AUDIO_FMT = ("vbr mp3", "mp3", "64kbps mp3", "128kbps mp3", "ogg vorbis")
 VIDEO_EXT = (".mp4", ".m4v", ".webm", ".ogv")
 AUDIO_EXT = (".mp3", ".ogg", ".m4a")
-MAX_TRACKS = 80
 TTL = 600
 _cache = {}
 _lock = threading.Lock()
@@ -159,7 +158,7 @@ def pick_media(files, mediatype):
     first = min(good, key=lambda f: AUDIO_FMT.index(f["fmt"]) if f["fmt"] in AUDIO_FMT else 9)["fmt"]
     tracks = [f for f in good if f["fmt"] == first]
     tracks.sort(key=lambda f: (str(f["track"] or "").zfill(4), f["name"]))
-    return tracks[:MAX_TRACKS]
+    return tracks
 
 
 def resolve(ident, getter=None):

@@ -32,9 +32,9 @@ class CleanTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in p["channels"]], ["B", "A"])
         self.assertIsNone(p["channels"][0]["id"])                     # an invalid id is dropped, the name stays
         self.assertEqual(p["terms"][0], {"t": "go", "w": 4})
-        self.assertLessEqual(len(p["terms"]), rec.MAX_TERMS)
-        self.assertEqual(len(p["seeds"]), rec.MAX_SEEDS)
-        self.assertEqual(len(p["seen"]), rec.MAX_SEEN)
+        self.assertEqual(len(p["terms"]), 102)                          # no cap on how many terms a profile keeps
+        self.assertEqual(len(p["seeds"]), 20)
+        self.assertEqual(len(p["seen"]), 1000)
         self.assertFalse(rec.is_cold(p))
 
     def test_key_ignores_seen_and_small_weight_noise(self):

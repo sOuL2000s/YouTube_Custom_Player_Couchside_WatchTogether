@@ -48,9 +48,9 @@ class FeedTests(unittest.TestCase):
         r = s.latest(["", "x", "../etc", CH1, CH1, "UC" + "z" * 21])
         self.assertEqual(s.calls, [CH1])
         self.assertEqual(r["channels"], 1)
-        many = ["UC" + chr(97 + i % 26) * 22 for i in range(200)]
+        many = ["UC" + format(i, "022d") for i in range(200)]
         s2 = feed.FeedService(fetch=lambda c: atom("N", []).encode())
-        self.assertLessEqual(s2.latest(many)["channels"], feed.MAX_CHANNELS_PER_REQUEST)
+        self.assertEqual(s2.latest(many)["channels"], 200)                # no per-request channel cap
 
     def test_one_failure_does_not_break_the_page(self):
         s = self.svc({CH1: OSError("boom"), CH2: atom("B", [("ddddddddddd", "ok", "2025-01-01T00:00:00Z", 1)])})
