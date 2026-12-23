@@ -74,7 +74,7 @@ function ludoBoard(g, me) {
       const key = `${x.toFixed(1)},${y.toFixed(1)}`;
       const n = stack.get(key) || 0; stack.set(key, n + 1);
       const can = myTurn && s === me && st.legal.includes(i);
-      const c = svg('circle', { cx: x + (n % 2 ? 0.18 : n ? -0.18 : 0), cy: y + (n > 1 ? 0.18 : 0), r: 0.36, fill: COLORS[s], stroke: can ? '#000' : '#fff', 'stroke-width': can ? 0.12 : 0.08, class: can ? 'pg-token can' : 'pg-token', 'aria-label': `${g.labels[s]} token ${i + 1}` });
+      const c = svg('circle', { cx: x + (n % 2 ? 0.18 : n ? -0.18 : 0), cy: y + (n > 1 ? 0.18 : 0), r: 0.42, fill: COLORS[s], stroke: can ? '#000' : '#fff', 'stroke-width': can ? 0.12 : 0.1, class: can ? 'pg-token can' : 'pg-token', 'aria-label': `${g.labels[s]} token ${i + 1}` });
       if (can) { c.setAttribute('tabindex', '0'); c.setAttribute('role', 'button'); c.addEventListener('click', () => act({ a: 'move', token: i })); c.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act({ a: 'move', token: i }); } }); }
       root.append(c);
     });
@@ -126,7 +126,7 @@ function snakesBoard(g) {
     if (!n) continue;
     const [x, y] = cellXY(n);
     const k = stack.get(n) || 0; stack.set(n, k + 1);
-    root.append(svg('circle', { cx: x + (k % 2 ? 2 : -2), cy: y + (k > 1 ? 2.2 : 1.6), r: 2.1, fill: COLORS[s], stroke: '#fff', 'stroke-width': 0.5 }));
+    root.append(svg('circle', { cx: x + (k % 2 ? 2.6 : -2.6), cy: y + (k > 1 ? 2.6 : 1.8), r: 2.9, fill: COLORS[s], stroke: '#fff', 'stroke-width': 0.6 }));
   }
   return root;
 }
@@ -145,25 +145,109 @@ function snakesPanel(g, me) {
 const GROUP_COLORS = { brown: '#8d6e63', sky: '#4fc3f7', pink: '#f06292', orange: '#ff9800', red: '#e53935', yellow: '#fdd835', green: '#43a047', navy: '#3949ab' };
 const sqCell = (i) => (i <= 10 ? [10, 10 - i] : i <= 19 ? [10 - (i - 10), 0] : i <= 30 ? [0, i - 20] : [i - 30, 10]);
 const GLYPH = { station: '🚉', utility: '💡', luck: '❓', tax: '💸', go: '▶', jail: '⛓', free: '☕', gojail: '👮' };
+const NSQ = 40;                                              // squares on the ring
+const CELL = 100 / 11;                                       // one square, in % of the board
+const STACK = [[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]];   // where up to four pieces sit on one square
+const WALK_MS = 150;                                         // time per square while a piece walks
+
+// Piece positions survive redraws, so a piece can walk from where it was to where the server says it is.
+const biz = {
+  game: null, shown: new Map(), goal: new Map(), walk: new Map(), els: new Map(), layer: null,
+  cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null,
+};
+
+function resetBiz(gameId) {
+  for (const t of biz.walk.values()) clearTimeout(t);
+  Object.assign(biz, { game: gameId, shown: new Map(), goal: new Map(), walk: new Map(), cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null });
+}
+
+/** Put every piece on the square it is showing right now, fanning out pieces that share a square. */
+function layoutTokens() {
+  const bySq = new Map();
+  for (const s of biz.els.keys()) {
+    const i = biz.shown.get(s);
+    if (i == null) continue;
+    if (!bySq.has(i)) bySq.set(i, []);
+    bySq.get(i).push(s);
+  }
+  for (const [i, seats] of bySq) {
+    const [r, c] = sqCell(i);
+    seats.sort((a, b) => a - b).forEach((s, k) => {
+      const [dx, dy] = seats.length === 1 ? [0, 0] : STACK[k % STACK.length];
+      const el = biz.els.get(s);
+      el.style.left = `${((c + 0.5 + dx) * CELL).toFixed(3)}%`;
+      el.style.top = `${((r + 0.5 + dy) * CELL).toFixed(3)}%`;
+    });
+  }
+}
+
+/** Walk a piece forward one square at a time. Long jumps (jail, cards) just appear on the new square. */
+function walkTo(s, target) {
+  clearTimeout(biz.walk.get(s));
+  const from = biz.shown.get(s);
+  if (from === target) return;
+  if ((target - from + NSQ) % NSQ > 12) {
+    biz.shown.set(s, target);
+    biz.walk.delete(s);
+    return;
+  }
+  const tick = () => {
+    const cur = biz.shown.get(s);
+    if (cur == null || cur === target) { biz.walk.delete(s); return; }
+    biz.shown.set(s, (cur + 1) % NSQ);
+    layoutTokens();
+    biz.walk.set(s, setTimeout(tick, WALK_MS));
+  };
+  biz.walk.set(s, setTimeout(tick, WALK_MS));
+}
 
 function businessBoard(g, me) {
   const st = g.state;
+  if (biz.game !== g.id) resetBiz(g.id);
+  const now = Date.now();
+
+  // a square that got an owner since the last drawing pops once
+  if (biz.owners.length) st.owner.forEach((o, i) => { if (o != null && biz.owners[i] == null) biz.fresh.set(i, now + 1400); });
+  biz.owners = st.owner.slice();
+
   const grid = h('div', { class: 'pg-biz', role: 'grid', 'aria-label': 'Business board' });
   st.board.forEach((sq, i) => {
     const [r, c] = sqCell(i);
     const owner = st.owner[i];
-    const pawns = g.active.filter((s) => st.pos[String(s)] === i);
     const sel = ui.selSq === i;
-    const cell = h('button', { type: 'button', class: `pg-sq t-${sq.type}${sel ? ' sel' : ''}${st.mort[i] ? ' mort' : ''}${r === 10 || r === 0 ? ' row' : ' col'}`, style: `grid-row:${r + 1};grid-column:${c + 1}`, 'aria-label': `${sq.name}${owner != null ? `, owned by ${g.labels[owner]}` : ''}`, onClick: () => { ui.selSq = sel ? null : i; g.__repaint?.(); } },
+    const fresh = (biz.fresh.get(i) || 0) > now;
+    const tint = owner != null && sq.price ? `background-color:${COLORS[owner]}2e;` : '';
+    const cell = h('button', { type: 'button', class: `pg-sq t-${sq.type}${sel ? ' sel' : ''}${st.mort[i] ? ' mort' : ''}${fresh ? ' fresh' : ''}`, style: `grid-row:${r + 1};grid-column:${c + 1};${tint}`, 'aria-label': `${sq.name}${owner != null ? `, owned by ${g.labels[owner]}` : ''}`, onClick: () => { ui.selSq = sel ? null : i; g.__repaint?.(); } },
       sq.group ? h('i', { class: 'pg-band', style: `background:${GROUP_COLORS[sq.group]}` }) : '',
       h('span', { class: 'pg-name' }, GLYPH[sq.type] && sq.type !== 'prop' ? `${GLYPH[sq.type]} ` : '', sq.name),
       sq.price ? h('span', { class: 'pg-price' }, sq.price) : sq.amount ? h('span', { class: 'pg-price' }, `−${sq.amount}`) : '',
       owner != null ? h('i', { class: 'pg-owner', style: `background:${COLORS[owner]}` }) : '',
-      st.houses[i] ? h('span', { class: 'pg-houses' }, st.houses[i] === 5 ? '🏨' : '🏠'.repeat(st.houses[i])) : '',
-      pawns.length ? h('span', { class: 'pg-pawns' }, ...pawns.map((s) => h('i', { class: 'pg-pawn', style: `background:${COLORS[s]}`, title: g.labels[s] }))) : '');
+      st.houses[i] ? h('span', { class: 'pg-houses' }, st.houses[i] === 5 ? '🏨' : '🏠'.repeat(st.houses[i])) : '');
     grid.append(cell);
   });
-  return grid;
+
+  // the pieces: one element per player, kept on a layer above the squares
+  const layer = h('div', { class: 'pg-tokens', 'aria-hidden': 'true' });
+  biz.layer = layer;
+  biz.els = new Map();
+  for (const s of g.active) {
+    const target = st.pos[String(s)];
+    if (target == null) continue;
+    if (!biz.shown.has(s)) biz.shown.set(s, target);
+    if (biz.goal.get(s) !== target) { biz.goal.set(s, target); walkTo(s, target); }
+    const turn = g.status === 'playing' && g.turn === s;
+    const tok = h('div', { class: `pg-piece${turn ? ' turn' : ''}`, style: `background:${COLORS[s]}`, title: `${g.labels[s]}${g.names[s] ? ` — ${g.names[s]}` : ''}` },
+      h('span', null, String(g.labels[s] || '?').charAt(0).toUpperCase()));
+    biz.els.set(s, tok);
+    layer.append(tok);
+  }
+  layoutTokens();
+  return h('div', { class: 'pg-bizwrap' }, grid, layer);
+}
+
+function confetti() {
+  return h('div', { class: 'pg-confetti', 'aria-hidden': 'true' },
+    ...Array.from({ length: 28 }, (_, k) => h('i', { style: `left:${(k * 37) % 100}%;animation-delay:${(k % 7) * 0.12}s;background:${COLORS[k % COLORS.length]}` })));
 }
 
 function tradeForm(g, me, repaint) {
@@ -191,10 +275,27 @@ function businessPanel(g, me, repaint) {
   const myTurn = g.status === 'playing' && g.turn === me;
   const nm = (s) => g.labels[s];
   const out = h('div', { class: 'pg-panel biz' });
-  if (st.dice) out.append(h('div', { class: 'pg-dice' }, h('span', { class: 'pg-die' }, DICE[st.dice[0] - 1], DICE[st.dice[1] - 1])));
-  out.append(h('div', { class: 'pg-players' }, ...g.active.map((s) => h('div', { class: `pg-prow${g.turn === s ? ' turn' : ''}` },
-    h('i', { class: 'pg-dot', style: `background:${COLORS[s]}` }), h('span', null, `${nm(s)}${g.names[s] ? ` — ${g.names[s]}` : ''}${s === me ? ' (you)' : ''}${st.jail[String(s)] != null ? ' ⛓' : ''}`), h('strong', null, `₹${st.cash[String(s)]}`)))));
+  const diceKey = st.dice ? `${st.dice.join('')}|${st.log[st.log.length - 1] || ''}` : null;
+  const rolled = !!st.dice && diceKey !== biz.diceKey;      // only a new roll tumbles the dice, not every redraw
+  biz.diceKey = diceKey;
+  if (st.dice) out.append(h('div', { class: 'pg-dice' }, h('span', { class: `pg-die${rolled ? ' roll' : ''}` }, DICE[st.dice[0] - 1], DICE[st.dice[1] - 1])));
+  const clock = Date.now();
+  out.append(h('div', { class: 'pg-players' }, ...g.active.map((s) => {
+    const cash = st.cash[String(s)];
+    const prev = biz.cash.get(s);
+    if (prev != null && prev !== cash) biz.delta.set(s, { d: cash - prev, until: clock + 1800 });
+    biz.cash.set(s, cash);
+    const dl = biz.delta.get(s);
+    const shown = dl && dl.until > clock;
+    return h('div', { class: `pg-prow${g.turn === s ? ' turn' : ''}` },
+      h('i', { class: 'pg-dot', style: `background:${COLORS[s]}` }),
+      h('span', null, `${nm(s)}${g.names[s] ? ` — ${g.names[s]}` : ''}${s === me ? ' (you)' : ''}${st.jail[String(s)] != null ? ' ⛓' : ''}`),
+      h('span', { class: 'pg-amt' }, shown ? h('em', { class: `pg-delta ${dl.d > 0 ? 'up' : 'down'}` }, `${dl.d > 0 ? '+' : '−'}₹${Math.abs(dl.d)}`) : '', h('strong', null, `₹${cash}`)));
+  })));
   out.append(h('ol', { class: 'pg-log', 'aria-live': 'polite' }, ...st.log.slice(-5).map((x) => h('li', null, x))));
+  if (g.status === 'over' && g.result && g.result.winner != null) {
+    out.append(h('div', { class: 'pg-win' }, h('strong', null, `🏆 ${nm(g.result.winner)} wins!`), confetti()));
+  }
 
   // an offer waiting for me (answerable at any time) or one I sent
   const tr = st.trade;

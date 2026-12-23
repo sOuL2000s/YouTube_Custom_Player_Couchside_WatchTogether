@@ -168,6 +168,26 @@ class LichessTests(unittest.TestCase):
         with self.assertRaises(links.LinkError):
             links.lichess_challenge(post=post)
 
+    def test_answer_shapes_are_all_understood(self):
+        # bare id only, id + colour-suffixed links, and links with a /white path: all become the same canonical links
+        shapes = [
+            {"challenge": {"id": "ovdODEHx"}, "urlWhite": "https://lichess.org/ovdODEHx/white", "urlBlack": "https://lichess.org/ovdODEHx/black"},
+            {"challenge": {"url": "https://lichess.org/ovdODEHx"}},
+            {"id": "ovdODEHx", "urlWhite": "https://lichess.org/ovdODEHx?color=white"},
+            {"challenge": {"id": "ovdODEHx", "url": "https://lichess.org/ovdODEHx?foo=1"}},
+        ]
+        for data in shapes:
+            with self.subTest(data=data):
+                r = links.lichess_challenge(10, 0, post=lambda url, form, d=data: d)
+                self.assertEqual((r["id"], r["url"], r["white"], r["black"]),
+                                 ("ovdODEHx", "https://lichess.org/ovdODEHx", "https://lichess.org/ovdODEHx?color=white",
+                                  "https://lichess.org/ovdODEHx?color=black"))
+
+    def test_answer_without_any_game_id_is_still_rejected(self):
+        with self.assertRaises(links.LinkError) as cm:
+            links.lichess_challenge(post=lambda url, form: {"challenge": {"url": "https://lichess.org/abc"}})
+        self.assertEqual(cm.exception.code, "lichess_bad_answer")
+
     def test_unreachable(self):
         def post(url, form):
             raise OSError("no network")

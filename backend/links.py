@@ -436,7 +436,32 @@ def resolve(text, fetcher=None, getter=None):
 #  Lichess: a ready-to-play game link for two friends (no account, no token)
 # --------------------------------------------------------------------------- #
 LICHESS_OPEN = "https://lichess.org/api/challenge/open"
-_LICHESS_URL = re.compile(r"^https://lichess\.org/[A-Za-z0-9]{8,12}(\?color=(white|black))?$")
+# Lichess game ids are 8 letters / digits. The API has returned them as a bare id, as a full link, and as a link with a
+# colour suffix, so we accept any of those and always build the canonical links ourselves from the id.
+_LICHESS_BARE_ID = re.compile(r"^[A-Za-z0-9]{8}$")
+_LICHESS_LINK_ID = re.compile(r"^(?:https?://)?(?:www\.)?lichess\.org/([A-Za-z0-9]{8})(?=[/?#]|$)")
+
+
+def _lichess_game_id(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if _LICHESS_BARE_ID.match(value):
+        return value
+    m = _LICHESS_LINK_ID.match(value)
+    return m.group(1) if m else None
+
+
+def _lichess_answer_id(data):
+    """Find the game id in whatever shape Lichess answered with."""
+    if not isinstance(data, dict):
+        return None
+    ch = data.get("challenge") if isinstance(data.get("challenge"), dict) else {}
+    for candidate in (ch.get("id"), ch.get("url"), data.get("id"), data.get("url"), data.get("urlWhite"), data.get("urlBlack")):
+        gid = _lichess_game_id(candidate)
+        if gid:
+            return gid
+    return None
 
 
 def lichess_challenge(minutes=10, increment=0, post=None):
@@ -453,12 +478,11 @@ def lichess_challenge(minutes=10, increment=0, post=None):
         data = post(LICHESS_OPEN, form)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise LinkError(502, "lichess_unreachable", f"Lichess did not answer ({type(exc).__name__}).")
-    ch = data.get("challenge") if isinstance(data, dict) else None
-    url = (ch or {}).get("url")
-    white, black = data.get("urlWhite") if isinstance(data, dict) else None, data.get("urlBlack") if isinstance(data, dict) else None
-    if not (isinstance(url, str) and _LICHESS_URL.match(url) and isinstance(white, str) and _LICHESS_URL.match(white) and isinstance(black, str) and _LICHESS_URL.match(black)):
+    gid = _lichess_answer_id(data)
+    if not gid:
         raise LinkError(502, "lichess_bad_answer", "Lichess gave an answer that could not be used.")
-    return {"id": str(ch.get("id") or url.rsplit("/", 1)[-1]), "url": url, "white": white, "black": black,
+    url = f"https://lichess.org/{gid}"
+    return {"id": gid, "url": url, "white": f"{url}?color=white", "black": f"{url}?color=black",
             "clock": f"{minutes}+{increment}"}
 
 

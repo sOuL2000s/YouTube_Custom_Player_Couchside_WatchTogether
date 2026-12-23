@@ -12,7 +12,7 @@
  *   Nothing is cached and nothing goes through a server.
  * - Bump VERSION to force every device to drop its old cache.
  */
-const VERSION = 'v7';
+const VERSION = 'v8';
 const CACHE = `couchside-${VERSION}`;
 const NETWORK_TIMEOUT = 3500;
 
