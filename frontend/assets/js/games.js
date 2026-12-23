@@ -224,7 +224,7 @@ function gameView() {
 
   const bottom = me === 1 ? 1 : 0;                    // my side is at the bottom; spectators see White at the bottom
   const board = BOARDS[g.kind](g, me);
-  const hist = g.kind === 'chess' ? h('ol', { class: 'gm-hist', 'aria-label': 'Moves' }, ...pairs(g.state.history)) : '';
+  const hist = g.kind === 'chess' && g.state.history.length ? h('ol', { class: 'gm-hist', 'aria-label': 'Moves' }, ...pairs(g.state.history)) : '';
   const extraScore = g.kind === 'reversi' ? h('div', { class: 'muted small' }, `Black ${g.state.score[0]} — White ${g.state.score[1]}`)
     : g.kind === 'dots' ? h('div', { class: 'muted small' }, `Blue ${g.state.score[0]} — Red ${g.state.score[1]}`) : '';
   return h('div', { class: 'gm-play' },

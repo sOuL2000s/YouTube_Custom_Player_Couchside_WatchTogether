@@ -1,5 +1,6 @@
 import unittest
 
+import bots as bots_mod
 import games
 import party
 from games import GameError
@@ -315,6 +316,27 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(r.seats, ["a", None, "b", None])
         self.assertEqual(r.wins[2], 1)
         self.assertEqual(r.status(), "playing")
+
+    def test_leaving_a_bot_game_ends_it(self):
+        g = games.new_session("business")
+        human = "human-1"
+        g.sit(human, 0)
+        for i, lvl in enumerate(["easy", "medium"], start=1):
+            g.sit(bots_mod.make_id(lvl), i)
+        g.begin(human)
+        self.assertEqual(g.status(), "playing")
+        g.resign(human)
+        self.assertEqual(g.status(), "over", "bots must not play on for an empty table")
+        self.assertEqual(g.result()["reason"], "abandoned")
+
+    def test_a_human_leaving_while_another_human_stays_keeps_playing(self):
+        g = games.new_session("business")
+        g.sit("human-1", 0)
+        g.sit("human-2", 1)
+        g.sit(bots_mod.make_id("easy"), 2)
+        g.begin("human-1")
+        g.resign("human-1")
+        self.assertEqual(g.status(), "playing")
 
     def test_needs_enough_players(self):
         g = games.new_session("business")

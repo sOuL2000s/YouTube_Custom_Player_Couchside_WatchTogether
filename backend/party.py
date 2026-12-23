@@ -933,6 +933,9 @@ class PartySession:
         self.rev += 1
         if self.engine.outcome():
             self._tally()
+        elif not any(not bots_mod.is_bot(self.seats[s]) for s in self.engine.seats if self.seats[s] is not None):
+            # the last person at the table has left: bots never play on for an empty room
+            self.ended = ("abandoned", None)
 
     def offer_draw(self, mid):
         raise GameError("illegal", "There are no draws in this game.")
