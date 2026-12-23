@@ -61,8 +61,9 @@ export async function playSpotifyAsMusic(url, { queueOnly = false, next = false 
   const listId = `mu:${head.id}`;
   let missing = first.missing?.length || 0;
   let added = songs.length;
+  if (first.truncated) toast(`Spotify only shares the first ${first.total} of this playlist's ${first.songs_in_list} songs with apps like this one. Loading those ${first.total}.`, { timeout: 9000 });
   if (queueOnly) enqueue(songs, { next });
-  else if (first.total > 1) startPlaylist({ id: listId, title: head.title, channel: head.channel, thumbnail: head.thumbnail, items: songs, count: first.total }, { index: 0 });
+  else if (first.total > 1) startPlaylist({ id: listId, title: head.title, channel: head.channel, thumbnail: head.thumbnail, items: songs, count: first.songs_in_list || first.total }, { index: 0 });
   else playItem(songs[0], { force: true, noResume: true });
   if (first.total > 1 && first.next != null) {
     toast(`Finding the other ${Math.max(0, first.total - 8)} songs on YouTube Music…`, { timeout: 2500 });

@@ -13,6 +13,7 @@ into the same songs on YouTube Music, which play in full in the normal player (a
 Everything network-related is injectable, so the tests run offline.
 """
 import json
+import logging
 import re
 import threading
 import urllib.parse
@@ -24,6 +25,8 @@ import ytmusic
 
 CONVERTIBLE = ("track", "album", "playlist")          # no limit on how many songs a list may have
 EMBED = "https://open.spotify.com/embed/{typ}/{sid}"
+PLAYLIST_PAGE = "https://open.spotify.com/playlist/{sid}"       # the full page prints the song count
+log = logging.getLogger(__name__)
 _NEXT = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 
 _lists = ytmusic.TTLCache(ttl=900, size=200)           # (type, id) -> head + tracks
@@ -128,6 +131,34 @@ def parse_embed(html_text, typ):
     return {"head": head, "tracks": tracks}
 
 
+def parse_song_count(html_text):
+    """The number of songs a playlist page announces (meta music:song_count, or the description's 'N items')."""
+    tags = re.findall(r"<meta\b[^>]*>", html_text, flags=re.I)
+    for tag in tags:
+        if "music:song_count" in tag:
+            m = re.search(r'content="(\d+)"', tag)
+            if m:
+                return int(m.group(1))
+    for tag in tags:
+        if "og:description" in tag or "twitter:description" in tag:
+            m = re.search(r"(\d[\d,]*) items", tag)
+            if m:
+                return int(m.group(1).replace(",", ""))
+    return None
+
+
+def _playlist_total(sid, fetch):
+    """Best effort: the song count from the playlist page, or None if it cannot be read."""
+    try:
+        status, _hdr, body = fetch(PLAYLIST_PAGE.format(sid=sid), max_bytes=2_000_000, timeout=9,
+                                   headers={"Accept": "text/html", "Accept-Language": "en"})
+    except Exception:
+        return None
+    if status >= 400:
+        return None
+    return parse_song_count(body.decode("utf-8", "replace"))
+
+
 def _from_embed(typ, sid, fetch):
     status, _hdr, body = fetch(EMBED.format(typ=typ, sid=sid), max_bytes=2_000_000, timeout=9,
                                headers={"Accept": "text/html", "Accept-Language": "en"})
@@ -135,7 +166,10 @@ def _from_embed(typ, sid, fetch):
         raise ConvertError(404, "not_found", "Spotify could not find that. Is the playlist public?")
     if status >= 400:
         raise ConvertError(502, "spotify_unreachable", f"Spotify answered {status}.")
-    return parse_embed(body.decode("utf-8", "replace"), typ)
+    res = parse_embed(body.decode("utf-8", "replace"), typ)
+    res["via"] = "embed"
+    res["total_songs"] = _playlist_total(sid, fetch) if typ == "playlist" else len(res["tracks"])
+    return res
 
 
 def _from_api(typ, sid, api):
@@ -159,7 +193,7 @@ def _from_api(typ, sid, api):
             nxt = page.get("next")
         tracks = [t for t in (_track(r.get("name"), [a.get("name") for a in r.get("artists") or []], _ms(r.get("duration_ms"))) for r in rows if isinstance(r, dict)) if t]
         head = {"title": obj.get("name") or "Album", "channel": ", ".join(a.get("name") for a in obj.get("artists") or [] if a.get("name")), "thumbnail": sp_mod.best_image(obj.get("images"))}
-        return {"head": head, "tracks": tracks}
+        return {"head": head, "tracks": tracks, "via": "api", "total_songs": len(tracks)}
     # Spotify renamed the playlist endpoints in 2026: /tracks -> /items, and each row's "track" -> "item" (old names
     # now answer 403 for apps in developer mode). Read both key names so either response shape works.
     head_obj = api.call(f"/playlists/{sid}", market=api.market, fields="name,images,owner(display_name)")
@@ -177,7 +211,7 @@ def _from_api(typ, sid, api):
         if not rows or not page.get("next"):
             break
     head = {"title": head_obj.get("name") or "Playlist", "channel": (head_obj.get("owner") or {}).get("display_name") or "", "thumbnail": sp_mod.best_image(head_obj.get("images"))}
-    return {"head": head, "tracks": tracks}
+    return {"head": head, "tracks": tracks, "via": "api", "total_songs": len(tracks)}
 
 
 def song_list(url, api=None, fetch=None):
@@ -198,6 +232,8 @@ def song_list(url, api=None, fetch=None):
                 return _from_api(typ, sid, api)
             except sp_mod.SpotifyError as exc:             # 403 / 404 on editorial playlists, rate limits ...
                 err = exc
+                log.warning("Spotify Web API did not return the songs of %s %s (HTTP %s); using the public page, "
+                            "which lists only the first songs of a playlist", typ, sid, exc.status)
             except ConvertError:
                 raise
         try:
@@ -257,6 +293,7 @@ def convert(url, offset=0, limit=10, region="US", api=None, fetch=None, search=N
     typ, sid, res = song_list(url, api=api, fetch=fetch)
     tracks = res["tracks"]
     total = len(tracks)
+    songs_in_list = max(total, res.get("total_songs") or total)      # the whole list, which may be longer than what we got
     try:
         offset = max(0, int(offset))
         limit = max(1, min(15, int(limit)))
@@ -287,4 +324,6 @@ def convert(url, offset=0, limit=10, region="US", api=None, fetch=None, search=N
             seen.add(hit["id"])
             items.append(hit)
     nxt = offset + limit if offset + limit < total else None
-    return {"type": typ, "head": res["head"], "total": total, "offset": offset, "next": nxt, "items": items, "missing": missing}
+    return {"type": typ, "head": res["head"], "total": total, "songs_in_list": songs_in_list,
+            "truncated": songs_in_list > total, "via": res.get("via", "api"),
+            "offset": offset, "next": nxt, "items": items, "missing": missing}

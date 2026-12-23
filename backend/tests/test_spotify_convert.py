@@ -77,8 +77,9 @@ class ConvertTests(unittest.TestCase):
         self.assertTrue(a["items"], a)
         b = sc.convert(PLAYLIST, 20, 10, **kw)
         self.assertIsNone(b["next"])
-        self.assertEqual(len(seen), 1, "the song list is fetched once, not per page")
-        self.assertTrue(all("embed/playlist/" in u for u in seen))
+        embeds = [u for u in seen if "/embed/" in u]
+        self.assertEqual(len(embeds), 1, "the song list is fetched once, not per page")
+        self.assertTrue(all("embed/playlist/" in u for u in embeds))
 
     def test_unmatched_reported(self):
         def nothing(q, kind, token, region):
@@ -149,6 +150,45 @@ class ConvertTests(unittest.TestCase):
         sc._lists.data.clear()
         r = sc.convert(PLAYLIST, api=Refuses(), fetch=fake_fetch(page(PL_ENTITY)), search=fake_search)
         self.assertEqual(r["total"], 25)
+
+    def test_song_count_read_from_playlist_page(self):
+        html = '<html><meta property="music:song_count" content="1575"><meta property="og:title" content="x"></html>'
+        self.assertEqual(sc.parse_song_count(html), 1575)
+        html2 = '<meta property="og:description" content="Playlist · Someone · 142 items · 191K saves">'
+        self.assertEqual(sc.parse_song_count(html2), 142)
+        self.assertIsNone(sc.parse_song_count("<html>nothing here</html>"))
+
+    def test_truncated_embed_reports_the_real_total(self):
+        """The embed page lists only the first songs; the playlist page says how many there really are."""
+        class NoApi:
+            market = "US"
+            def configured(self): return False
+
+        def fetch(url, **kw):
+            if "/embed/" in url:
+                return 200, {}, page(PL_ENTITY)
+            return 200, {}, b'<html><meta property="music:song_count" content="1575"></html>'
+        sc._lists.data.clear()
+        r = sc.convert(PLAYLIST, offset=0, limit=8, api=NoApi(), fetch=fetch, search=fake_search)
+        self.assertEqual(r["via"], "embed")
+        self.assertEqual(r["total"], 25)                  # what we could load
+        self.assertEqual(r["songs_in_list"], 1575)        # what the playlist really has
+        self.assertTrue(r["truncated"])
+
+    def test_api_playlist_is_complete_and_not_truncated(self):
+        class Api:
+            market = "US"
+            def configured(self): return True
+            def call(self, path, **kw):
+                if path.startswith("/playlists/") and path.endswith("/items"):
+                    rows = [{"item": {"name": f"S{i}", "type": "track", "duration_ms": 200000, "artists": [{"name": "B"}]}} for i in range(3)]
+                    return {"items": rows, "next": None}
+                return {"name": "Small", "images": [], "owner": {"display_name": "Me"}}
+        sc._lists.data.clear()
+        r = sc.convert(PLAYLIST, api=Api(), fetch=fake_fetch(b"unused"), search=fake_search)
+        self.assertEqual(r["via"], "api")
+        self.assertEqual(r["songs_in_list"], 3)
+        self.assertFalse(r["truncated"])
 
     def test_bad_page_numbers(self):
         with self.assertRaises(sc.ConvertError):
