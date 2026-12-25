@@ -17,6 +17,7 @@ export const S = {
   queue: [],              // manual "up next" queue
   history: [],            // newest first
   saved: [],              // watch later
+  playlists: [],          // the person's own playlists, newest first: {id,title,items[],at}
   recent: [],             // recent searches
   related: { for: null, items: [] },
   back: [],               // session "previous track" stack
@@ -68,6 +69,7 @@ const slim = (it) => ({
 });
 
 // ------------------------------------------------------------ persistence --
+const CTX_KEEP = 2000;          // songs of the playing list kept across a reload ("Shuffle all" of an artist can be very long)
 let saveTimers = {};
 function persistSoon(key, getter) {
   clearTimeout(saveTimers[key]);
@@ -94,7 +96,7 @@ export function flushNow() {
     store.set('ytp.saved', S.saved.map(slim));
     store.set('ytp.recent', S.recent);
     store.set('ytp.settings', S.settings);
-    if (S.ctx && !S.ctx.native) store.set('ytp.ctx', { ...S.ctx, items: S.ctx.items.slice(0, 400).map(slim) });
+    if (S.ctx && !S.ctx.native) store.set('ytp.ctx', { ...S.ctx, items: S.ctx.items.slice(0, CTX_KEEP).map(slim) });
     progDirty = true; flushProgress();
   } catch { /* storage is full or blocked: nothing more to do */ }
   emit('flush');
@@ -104,7 +106,7 @@ const persistSaved = () => persistSoon('ytp.saved', () => S.saved.map(slim));
 const persistRecent = () => persistSoon('ytp.recent', () => S.recent);
 export function persistCtx() {
   persistSoon('ytp.ctx', () => (S.ctx && !S.ctx.native
-    ? { ...S.ctx, items: S.ctx.items.slice(0, 400).map(slim) } : null));
+    ? { ...S.ctx, items: S.ctx.items.slice(0, CTX_KEEP).map(slim) } : null));
 }
 /**
  * What is playing, and where it is. A position of null NEVER means "from the start": it keeps the position that is
@@ -207,6 +209,7 @@ export function loadPersisted() {
   S.history = (Array.isArray(hist) ? hist : []).map((x) => (normItem(x) ? { ...normItem(x), at: x.at || Date.now() } : null)).filter(Boolean);
   const saved = store.get('ytp.saved', []);
   S.saved = (Array.isArray(saved) ? saved : []).map(normItem).filter(Boolean);
+  S.playlists = readPlaylists();
   const recent = store.get('ytp.recent') ?? store.get('yt_recent_searches', []);
   S.recent = (Array.isArray(recent) ? recent : []).filter((s) => typeof s === 'string').slice(0, 10);
   const ctx = store.get('ytp.ctx', null);
@@ -377,6 +380,119 @@ export function toggleSaved(item) {
 }
 
 export function clearSaved() { S.saved = []; persistSaved(); emit('saved'); }
+
+// ---------------------------------------------------------- own playlists --
+// Made from the queue (see playlists.js). Written at once, like the queue. Every write says whether the browser really
+// stored it, so the person can be told when it did not.
+const PLAYLISTS_KEY = 'ytp.playlists';
+export const MAX_PLAYLIST_NAME = 80;
+
+function readPlaylists() {
+  const raw = store.get(PLAYLISTS_KEY, []);
+  return (Array.isArray(raw) ? raw : []).filter((p) => p && p.id && Array.isArray(p.items))
+    .map((p) => ({ id: String(p.id), title: cleanName(p.title), at: p.at || Date.now(), items: p.items.map(normItem).filter(Boolean) }));
+}
+function writePlaylists() {
+  const ok = store.set(PLAYLISTS_KEY, S.playlists.map((p) => ({ id: p.id, title: p.title, at: p.at, items: p.items.map(slim) })));
+  emit('playlists');
+  return ok;
+}
+const cleanName = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, MAX_PLAYLIST_NAME) || 'Untitled playlist';
+const findPlaylist = (id) => S.playlists.find((p) => p.id === id);
+// another tab changed them: take over its copy, so this tab never writes an old list over it
+window.addEventListener('storage', (e) => { if (e.key === PLAYLISTS_KEY) { S.playlists = readPlaylists(); emit('playlists'); } });
+
+export const playlists = {
+  /** A new playlist holding copies of `items` (each video once). -> { playlist, added, skipped, ok } */
+  create(title, items) {
+    const playlist = { id: uid(), title: cleanName(title), at: Date.now(), items: [] };
+    S.playlists = [playlist, ...S.playlists];
+    return { playlist, ...playlists.addItems(playlist.id, items) };
+  },
+  addItems(id, items) {
+    const p = findPlaylist(id);
+    if (!p) return { added: 0, skipped: 0, ok: false };
+    const known = new Set(p.items.map((i) => i.id));
+    const list = items.map(normItem).filter(Boolean);
+    const fresh = list.filter((i) => !known.has(i.id) && known.add(i.id));
+    p.items.push(...fresh);
+    return { added: fresh.length, skipped: list.length - fresh.length, ok: writePlaylists() };
+  },
+  rename(id, title) {
+    const p = findPlaylist(id);
+    if (!p) return false;
+    p.title = cleanName(title);
+    return writePlaylists();
+  },
+  /** Removals return a function that undoes them (null when there was nothing to remove). */
+  remove(id) {
+    const at = S.playlists.findIndex((p) => p.id === id);
+    if (at < 0) return null;
+    const [gone] = S.playlists.splice(at, 1);
+    writePlaylists();
+    return () => { if (!findPlaylist(id)) { S.playlists.splice(at, 0, gone); writePlaylists(); } };
+  },
+  removeItems(id, ids) {
+    const p = findPlaylist(id);
+    const gone = p ? p.items.map((it, i) => ({ it, i })).filter((x) => ids.includes(x.it.id)) : [];
+    if (!gone.length) return null;
+    p.items = p.items.filter((it) => !ids.includes(it.id));
+    writePlaylists();
+    return () => {
+      const now = findPlaylist(id);
+      if (!now) return;
+      gone.forEach(({ it, i }) => { if (!now.items.some((x) => x.id === it.id)) now.items.splice(i, 0, it); });
+      writePlaylists();
+    };
+  },
+  /** Sort with `compare`; returns the undo. */
+  sort(id, compare) {
+    const p = findPlaylist(id);
+    if (!p) return null;
+    const before = p.items.map((i) => i.id);
+    p.items = p.items.slice().sort(compare);
+    writePlaylists();
+    return () => {
+      const now = findPlaylist(id);
+      if (!now) return;
+      const rank = (it) => { const k = before.indexOf(it.id); return k < 0 ? Infinity : k; };
+      now.items = now.items.map((it) => [rank(it), it]).sort((x, y) => (x[0] === y[0] ? 0 : x[0] - y[0])).map((x) => x[1]);
+      writePlaylists();
+    };
+  },
+  /**
+   * Put the videos of the playlists `ids` together (each video once), in a new playlist called `title` or at the end of
+   * the playlist `into`. `removeSources` deletes the ones that were merged. -> { playlist, added, skipped, ok, undo }
+   */
+  merge(ids, { into = null, title = '', removeSources = false } = {}) {
+    const sources = ids.map(findPlaylist).filter((p) => p && p.id !== into);
+    const items = sources.flatMap((p) => p.items);
+    const target = into ? findPlaylist(into) : null;
+    if (into && !target) return { playlist: null, added: 0, skipped: 0, ok: false, undo: () => {} };
+    const had = new Set(target ? target.items.map((i) => i.id) : []);
+    const r = target ? { playlist: target, ...playlists.addItems(into, items) } : playlists.create(title, items);
+    const added = new Set(r.playlist.items.map((i) => i.id).filter((x) => !had.has(x)));
+    const removed = [];
+    if (removeSources) {
+      S.playlists.forEach((p, i) => { if (sources.includes(p)) removed.push({ p, i }); });
+      S.playlists = S.playlists.filter((p) => !sources.includes(p));
+      r.ok = writePlaylists();
+    }
+    const undo = () => {
+      removed.forEach(({ p, i }) => { if (!findPlaylist(p.id)) S.playlists.splice(i, 0, p); });
+      if (into) { const now = findPlaylist(into); if (now) now.items = now.items.filter((i) => !added.has(i.id)); }
+      else S.playlists = S.playlists.filter((p) => p.id !== r.playlist.id);
+      writePlaylists();
+    };
+    return { ...r, undo };
+  },
+  moveItem(id, from, to) {
+    const p = findPlaylist(id);
+    if (!p?.items[from] || to < 0 || to >= p.items.length) return;
+    p.items.splice(to, 0, p.items.splice(from, 1)[0]);
+    writePlaylists();
+  },
+};
 
 // --------------------------------------------------------- recent searches --
 export function pushRecent(q) {

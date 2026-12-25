@@ -15,6 +15,7 @@ import { renderRoom, openRoomDialog, roomActive } from './roomui.js';
 import { renderTorrents } from './torrentui.js';
 import { renderPlay } from './links.js';
 import { renderMusic } from './musicui.js';
+import { renderPlaylists, openSaveQueueDialog, openAddDialog } from './playlists.js';
 import { renderForYouFeed, plays as tastePlays } from './taste.js';
 
 const view = () => $('#view');
@@ -295,6 +296,7 @@ export function renderWatch({ params }) {
     const actions = h('div', { class: 'watch-actions' },
       h('button', { class: 'btn', onClick: () => enqueue(v) }, icon('queueAdd', 18), 'Queue'),
       h('button', { class: 'btn', onClick: () => enqueue(v, { next: true }) }, icon('playNext', 18), 'Play next'),
+      h('button', { class: 'btn', title: 'Add to one of your playlists', onClick: () => openAddDialog([v]) }, icon('playlist', 18), 'Playlist'),
       h('button', { class: 'btn', onClick: (e) => { const on2 = toggleSaved(v); e.currentTarget.replaceChildren(icon(on2 ? 'bookmarkFill' : 'bookmark', 18), on2 ? 'Saved' : 'Save'); } }, icon(saved ? 'bookmarkFill' : 'bookmark', 18), saved ? 'Saved' : 'Save'),
       h('button', { class: 'btn', onClick: () => copyText(watchUrl(v.id, S.ui.time > 5 ? S.ui.time : 0)).then(() => toast('Link copied')) }, icon('share', 18), 'Share'),
       h('button', { class: 'btn', onClick: () => openRoomDialog() }, icon('users', 18), roomActive() ? 'Invite' : 'Watch together'),
@@ -385,6 +387,7 @@ export function renderWatch({ params }) {
       const panel = h('details', { class: 'side-panel', open: true },
         h('summary', null, h('div', null, h('strong', null, c.title || 'Playlist'), h('div', { class: 'muted' }, c.isMix ? 'Mix' : `${Math.max(c.index + 1, 1)} / ${total}${c.hasMore ? '+' : ''}`)),
           h('div', { class: 'side-panel-btns' },
+            !c.native && h('button', { class: 'icon-btn', 'aria-label': 'Save as playlist', title: 'Save as playlist', onClick: (ev) => { ev.preventDefault(); openSaveQueueDialog('ctx'); } }, icon('playlist', 18)),
             h('button', { class: `icon-btn${S.settings.shuffle ? ' on' : ''}`, 'aria-label': 'Shuffle', title: 'Shuffle', onClick: (ev) => { ev.preventDefault(); saveSettings({ shuffle: !S.settings.shuffle }); } }, icon('shuffle', 18)),
             h('button', { class: 'icon-btn', 'aria-label': 'Close playlist', title: 'Close playlist', onClick: (ev) => { ev.preventDefault(); setCtx(null); } }, icon('x', 18)))),
         listEl,
@@ -394,7 +397,9 @@ export function renderWatch({ params }) {
     }
     if (S.queue.length) {
       side.append(h('details', { class: 'side-panel', open: true }, h('summary', null, h('strong', null, `Queue (${S.queue.length})`),
-        h('button', { class: 'link-btn', onClick: (ev) => { ev.preventDefault(); queue.clear(); } }, 'Clear')),
+        h('div', { class: 'side-panel-btns' },
+          h('button', { class: 'link-btn', onClick: (ev) => { ev.preventDefault(); openSaveQueueDialog('queue'); } }, 'Save as playlist'),
+          h('button', { class: 'link-btn', onClick: (ev) => { ev.preventDefault(); queue.clear(); } }, 'Clear'))),
         h('div', { class: 'rows' }, S.queue.slice(0, 20).map((it, i) => videoRow(it, { compact: true, actions: h('button', { class: 'icon-btn', 'aria-label': 'Play now', onClick: () => playQueueAt(i) }, icon('play', 18)) })))));
     }
     const rel = S.related;
@@ -459,6 +464,7 @@ export function renderPlaylist({ params }) {
           h('button', { class: 'btn btn-primary', onClick: () => play(0, false) }, icon('play', 18), 'Play all'),
           h('button', { class: 'btn', onClick: () => play(0, true) }, icon('shuffle', 18), 'Shuffle'),
           h('button', { class: 'btn', onClick: () => enqueue(S.ctx?.id === listId ? S.ctx.items : items) }, icon('queueAdd', 18), 'Add to queue'),
+          h('button', { class: 'btn', onClick: () => openAddDialog(items, { name: data.title || '', rest: { id: listId, hasMore: !!data.has_more, nextStart: data.next_start, isMix: !!data.is_mix } }) }, icon('playlist', 18), 'Add to playlist'),
           h('button', { class: 'btn', onClick: () => window.open(`https://www.youtube.com/playlist?list=${listId}`, '_blank', 'noopener') }, icon('external', 18), 'YouTube'))));
     items.forEach((it, i) => listEl.append(videoRow(it, { index: i + 1, actions: undefined })));
     listEl.addEventListener('click', (e) => {
@@ -568,5 +574,5 @@ export function renderSaved() {
 
 export const VIEWS = {
   home: renderHome, results: renderResults, watch: renderWatch, play: renderPlay, link: renderLink,
-  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, room: renderRoom, torrents: renderTorrents, music: renderMusic,
+  playlist: renderPlaylist, channel: renderChannel, history: renderHistory, saved: renderSaved, playlists: renderPlaylists, room: renderRoom, torrents: renderTorrents, music: renderMusic,
 };

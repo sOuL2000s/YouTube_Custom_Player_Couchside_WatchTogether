@@ -1,4 +1,4 @@
-// Backup & restore: everything this app keeps in the browser (history, saved, queue, resume positions, settings)
+// Backup & restore: everything this app keeps in the browser (history, saved, playlists, queue, resume positions, settings)
 // can be saved to one small file and loaded back on another device or after the browser data is cleared.
 import { $, h, icon } from './util.js';
 import { exportData, importData } from './state.js';
@@ -26,7 +26,7 @@ export function openBackupDialog() {
   };
   m.replaceChildren(h('div', { class: 'modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Backup and restore' },
     h('div', { class: 'page-head' }, h('h2', null, 'Backup & restore'), h('button', { class: 'icon-btn', 'aria-label': 'Close', onClick: close }, icon('x', 20))),
-    h('p', { class: 'muted' }, 'Your history, saved videos, queue, "continue watching" positions and settings live in this browser. Save them to a file to keep a copy or move to another device.'),
+    h('p', { class: 'muted' }, 'Your history, saved videos, playlists, queue, "continue watching" positions and settings live in this browser. Save them to a file to keep a copy or move to another device.'),
     h('div', { class: 'data-card' },
       h('button', { class: 'btn primary', type: 'button', onClick: save }, icon('download', 18), ' Save a backup file'),
       h('button', { class: 'btn', type: 'button', onClick: () => file.click() }, 'Restore from a backup file…'),

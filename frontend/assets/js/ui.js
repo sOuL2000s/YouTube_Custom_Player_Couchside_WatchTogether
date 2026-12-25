@@ -161,6 +161,8 @@ export function showMenu(anchor, entries) {
   });
 }
 
+const addToPlaylist = (item) => ({ icon: 'playlist', label: 'Add to playlist…', onClick: () => emit('ui:addToPlaylist', [item]) });      // playlists.js listens
+
 export function itemMenuEntries(item, { inHistory = false, extraEntries = null } = {}) {
   if (item.kind === 'playlist') {
     return [
@@ -177,6 +179,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     return [
       { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
       { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+      addToPlaylist(item),
       item.artistId && { icon: 'user', label: 'Go to artist', onClick: () => navigate(href(routes.music('artist', item.artistId))) },
       { icon: isSaved(item.id) ? 'bookmarkFill' : 'bookmark', label: isSaved(item.id) ? 'Remove from Saved' : 'Save for later', onClick: () => { const on = toggleSaved(item); toast(on ? 'Saved' : 'Removed from Saved'); } },
       '-',
@@ -191,6 +194,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
     return [
       { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
       { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+      addToPlaylist(item),
       { icon: 'download', label: 'Save to device…', onClick: () => openTorrentFiles(item) },
       { icon: 'link', label: 'Copy magnet link', onClick: () => copyText(item.torrent.magnet).then(() => toast('Magnet link copied')) },
     ];
@@ -198,6 +202,7 @@ export function itemMenuEntries(item, { inHistory = false, extraEntries = null }
   return [
     { icon: 'playNext', label: 'Play next', onClick: () => enqueue(item, { next: true }) },
     { icon: 'queueAdd', label: 'Add to queue', onClick: () => enqueue(item) },
+    addToPlaylist(item),
     { icon: isSaved(item.id) ? 'bookmarkFill' : 'bookmark', label: isSaved(item.id) ? 'Remove from Saved' : 'Save for later', onClick: () => { const on = toggleSaved(item); toast(on ? 'Saved' : 'Removed from Saved'); } },
     '-',
     { icon: 'link', label: 'Copy link', onClick: () => copyText(watchUrl(item.id)).then(() => toast('Link copied')) },

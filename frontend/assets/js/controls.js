@@ -7,6 +7,7 @@ import {
 } from './player.js';
 import { videoRow, openTorrentFiles } from './ui.js';
 import { toast } from './toast.js';
+import { openSaveQueueDialog, canSave } from './playlists.js';
 
 const q = (s) => $(s);
 
@@ -111,6 +112,7 @@ export function initControls() {
   const drawer = q('#queueDrawer');
   q('#queueClose').addEventListener('click', () => toggleQueue(false));
   q('#queueClear').addEventListener('click', clearEverything);
+  q('#queueSave').addEventListener('click', () => openSaveQueueDialog());
   on('queue', () => { paintQueueBadge(); if (!drawer.hidden) paintQueue(); });
   on('room:members', () => { if (!drawer.hidden && roomActive()) paintQueue(); });   // somebody renamed or left
   on('ctx', () => { if (!drawer.hidden) paintQueue(); });
@@ -159,6 +161,7 @@ function addedBy(it) {
 function paintQueue() {
   const body = $('#queueBody');
   clear(body);
+  $('#queueSave').hidden = !canSave();
   const playedN = S.queue.filter((x) => x.played).length;
   if (!S.queue.length) {
     body.append(h('p', { class: 'muted pad' }, 'The queue is empty. Use "Add to queue" on any video. Queued videos play before the rest of the playlist, and stay in the list after they have played.'));

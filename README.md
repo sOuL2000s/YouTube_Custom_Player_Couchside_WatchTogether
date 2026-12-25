@@ -14,6 +14,7 @@ A small Python backend (stdlib HTTP server + yt-dlp for metadata) powers it; the
 - Playlists and mixes with pagination (hundreds of items), shuffle, loop (off / all / one), private/deleted items filtered out
 - Channel pages (Videos, Shorts, Live, Playlists) with banner and avatar
 - Queue with drag-and-drop, play next, saved videos, watch history
+- **Playlists from the queue**: press **Save as playlist** in the queue to keep the queue, or the list that is playing (an artist's **Shuffle all**, an album, a YouTube playlist), as a new playlist or add it to one you have. **Add to playlist** is also in every video's and song's ⋮ menu and on artist, album and playlist pages. Under **Playlists** in the sidebar you can merge playlists, drag to reorder, select many videos to copy, move or remove, sort, duplicate, rename and delete, with Undo
 - Persistent player: keeps playing while you browse (floating miniplayer), Media Session / media keys
 - **Miniplayer button + `i` shortcut** (like YouTube's): pop the video out into a draggable floating player from the watch page, snap it to any corner, and expand it back with one click or `i` again
 - **Music mode (YouTube Music)**: search songs, albums, artists and playlists, open an artist and **shuffle everything they have made**, start a radio, save artists, and get a "Made for you" feed built from what you play. Songs play in the same player, queue, miniplayer and Watch Together rooms as videos. See "Music mode" below
@@ -110,7 +111,7 @@ Saving YouTube videos / songs to your device was removed: YouTube blocks datacen
 - **Resume everywhere.** Every video and torrent has its own saved position, kept in the browser. It is written every few seconds while playing, on pause, after a seek, and when the tab is hidden or closed, so a reload, a crash or a phone killing the tab no longer restarts a video. Opening something again continues from where you stopped (a toast offers "Start over"); finished videos start from the beginning.
 - **Progress bars** on thumbnails show how much you have watched. The torrent **Library** (sidebar) has *Continue*, *History*, *Saved* and *Saved to device* tabs.
 - **Torrents survive reloads and restarts.** Each torrent's list, progress and files are kept by your browser (or in the folder you chose), so a reload, a closed tab or a server restart changes nothing: the torrent is still there, complete, and plays offline.
-- **Backup & restore** (sidebar footer) saves history, saved items, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
+- **Backup & restore** (sidebar footer) saves history, saved items, playlists, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
 
 ## Torrents: two engines with automatic fallback
 Every torrent is tried on the engines in this order, and the next one takes over when the first cannot open it or finds no peers in time:
@@ -289,6 +290,7 @@ python e2e/run_feed_e2e.py                            # the For you feed: learni
 python e2e/run_discover_e2e.py                        # Internet Archive, browser-game links, torrent engine order + fallback + a real swarm through the server engine
 python e2e/run_party_e2e.py                           # table games: Ludo (3 people), Snakes and Ladders, Business, Checkers, Dots and Boxes
 python e2e/run_call_e2e.py                            # calls + whiteboard suite (Chrome's fake camera/microphone, a generated screen share)
+python e2e/run_playlists_e2e.py                       # playlists made from the queue: save, add, play, edit, undo, reload, two tabs, rooms, phone layout
 python e2e/run_v3_e2e.py                              # resume after reload, torrent controls, library, zip / save-to-device, phone layout
 ```
 The first e2e suite drives several browsers through a miniplayer and a multi-person room (sync, queue, lock, host handover, reload, server restart, mobile). The second one runs real WebRTC calls between browsers: two-way voice, camera on/off and renegotiation, screen share, reactions, settings, a reload mid-call, late joiners, every whiteboard tool, undo/redo, clear, PNG export, and a phone layout.

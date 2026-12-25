@@ -69,6 +69,7 @@
   <a class="nav-item only-yt" data-route="home" href="#/" data-short="Home" title="Home"><span data-icon="home"></span><span class="nav-label">Home</span></a>
   <a class="nav-item yt-music" data-route="history" href="#/history" data-short="History" title="History"><span data-icon="history"></span><span class="nav-label">History</span></a>
   <a class="nav-item yt-music" data-route="saved" href="#/saved" data-short="Saved" title="Saved"><span data-icon="bookmark"></span><span class="nav-label">Saved</span></a>
+  <a class="nav-item" data-route="playlists" href="#/playlists" data-short="Playlists" title="Playlists"><span data-icon="playlist"></span><span class="nav-label">Playlists</span></a>
   <a class="nav-item" id="navQueue" href="#" data-short="Queue" title="Queue"><span data-icon="queue"></span><span class="nav-label">Queue</span></a>
   <div class="nav-foot">
     <button type="button" class="nav-item" id="navTheme" data-short="Theme" title="Switch theme"><span data-icon="sun"></span><span class="nav-label">Switch theme</span></button>
@@ -137,7 +138,7 @@
 
 <aside id="queueDrawer" class="drawer" hidden aria-label="Queue">
   <div class="page-head"><h2>Queue</h2>
-    <div><button id="queueClear" class="btn">Clear</button> <button id="queueClose" class="icon-btn" aria-label="Close queue" data-icon="x"></button></div></div>
+    <div><button id="queueSave" class="btn" title="Save the queue as a playlist" aria-label="Save as playlist" hidden><span data-icon="playlist" data-size="18"></span><span>Save<span class="qs-long"> as playlist</span></span></button> <button id="queueClear" class="btn">Clear</button> <button id="queueClose" class="icon-btn" aria-label="Close queue" data-icon="x"></button></div></div>
   <div id="queueBody"></div>
 </aside>
 

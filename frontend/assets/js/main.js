@@ -79,7 +79,7 @@ function renderRoute(r) {
   else if (r.name === 'music') setSearchText(r.segs[1] === 'search' ? r.segs.slice(2).join('/') : '');
   else if (r.name !== 'results') setSearchText('');
   else setSearchText(r.params.q || '');
-  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', torrents: 'Torrents – Couchside', music: 'Music – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
+  if (!watching && r.name !== 'channel') document.title = ({ home: 'Couchside – watch, talk and sketch together', results: `${r.params.q || ''} – Couchside`, history: 'History – Couchside', saved: 'Saved – Couchside', playlists: 'Playlists – Couchside', torrents: 'Torrents – Couchside', music: 'Music – Couchside', playlist: 'Playlist – Couchside', room: 'Join the room – Couchside' })[r.name] || 'Couchside';
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   window.scrollTo(0, 0);
   document.body.classList.remove('search-open', 'sidebar-open');

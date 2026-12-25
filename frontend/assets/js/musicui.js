@@ -8,6 +8,7 @@ import { navigate } from './router.js';
 import { href, routes, parseInput, routeForParsed } from './parse.js';
 import { toast } from './toast.js';
 import { playItem, enqueue, startPlaylist } from './player.js';
+import { openAddDialog } from './playlists.js';
 import { openRoomDialog, roomActive } from './roomui.js';
 import { chip, emptyState, skeletonGrid, skeletonRows, errorBox, videoCard, videoRow } from './ui.js';
 import * as mu from './music.js';
@@ -236,6 +237,15 @@ function renderArtist(id) {
     }
   }
 
+  async function addAllToPlaylist(btn) {
+    btn.disabled = true;
+    try {
+      const list = await getAll();
+      if (!dead && list.length) openAddDialog(list, { name: page.name, word: 'song' });
+      else if (!dead) toast("Couldn't find this artist's songs right now.");
+    } catch { toast("Couldn't load this artist's songs.", { timeout: 5000 }); } finally { if (!dead) btn.disabled = false; }
+  }
+
   async function startRadio(btn) {
     const seed = page.songs[0];
     if (!seed) { toast('No songs to start a radio from.'); return; }
@@ -271,6 +281,7 @@ function renderArtist(id) {
           top.length > 0 && h('button', { class: 'btn', onClick: () => playList(artistHead(), top, 0) }, icon('play', 18), 'Play'),
           radioBtn,
           top.length > 0 && h('button', { class: 'btn', onClick: () => { enqueue(top); toast(`Added ${top.length} songs to the queue`); } }, icon('queueAdd', 18), 'Add to queue'),
+          h('button', { class: 'btn', title: 'Put all their songs in one of your playlists', onClick: (e) => addAllToPlaylist(e.currentTarget) }, icon('playlist', 18), 'Add all to playlist'),
           saveBtn,
           h('button', { class: 'btn', onClick: () => openRoomDialog() }, icon('users', 18), roomActive() ? 'Invite' : 'Watch together'))));
 
@@ -344,6 +355,7 @@ function renderCollection(type, id) {
           h('button', { class: 'btn btn-primary btn-lg', onClick: () => playList(head, items, 0) }, icon('play', 18), 'Play'),
           items.length > 1 && h('button', { class: 'btn', onClick: () => playList(head, items, 0, { shuffle: true, say: false }) }, icon('shuffle', 18), 'Shuffle'),
           items.length > 0 && h('button', { class: 'btn', onClick: () => { enqueue(items); toast(`Added ${items.length} songs to the queue`); } }, icon('queueAdd', 18), 'Add to queue'),
+          items.length > 0 && h('button', { class: 'btn', onClick: () => openAddDialog(items, { name: head.title, word: 'song' }) }, icon('playlist', 18), 'Add to playlist'),
           saveBtn,
           h('button', { class: 'btn', onClick: () => openRoomDialog() }, icon('users', 18), roomActive() ? 'Invite' : 'Watch together'),
           h('button', { class: 'btn', onClick: () => copyText(type === 'album' && data.playlist ? `https://music.youtube.com/playlist?list=${data.playlist}` : `https://music.youtube.com/playlist?list=${data.id || id}`).then(() => toast('Link copied')) }, icon('copy', 18), 'Copy link'))));

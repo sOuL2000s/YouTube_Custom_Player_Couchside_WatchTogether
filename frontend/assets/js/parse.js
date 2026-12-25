@@ -143,6 +143,7 @@ export const routes = {
   channel: (ref, tab) => `/channel/${enc(ref)}${tab && tab !== 'videos' ? `/${tab}` : ''}`,
   history: () => '/history',
   saved: () => '/saved',
+  playlists: (id) => `/playlists${id ? `/${enc(id)}` : ''}`,
   room: (code) => `/room/${enc(code)}`,
   music: (...parts) => `/music${parts.filter((p) => p !== '' && p != null).map((p) => `/${enc(String(p))}`).join('')}`,
   torrents: (...parts) => `/torrents${parts.filter((p) => p !== '' && p != null).map((p) => `/${enc(String(p))}`).join('')}`,

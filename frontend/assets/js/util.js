@@ -78,7 +78,7 @@ export const store = {
   },
   set(key, value) {
     memory.set(key, value);
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode / quota */ }
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; /* private mode / quota */ }
   },
   del(key) {
     memory.delete(key);
