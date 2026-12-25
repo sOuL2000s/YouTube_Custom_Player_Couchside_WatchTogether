@@ -155,8 +155,8 @@ try:
     check("a token moved off its base", any(pg.evaluate("document.querySelectorAll('.pg-token').length") == 12 for pg in (A,)) )
     shot(A, "ludo.png")
     check("only the player to move gets a Roll button", sum(pg.locator(".pg-side button:has-text('Roll the dice')").count() for pg in (A, B, C)) <= 1)
-    B.once("dialog", lambda d: d.accept())
     B.click("button:has-text('Leave game')")
+    B.click("text=Yes, leave")
     check("a player leaving a running game drops out of it", wait(lambda: B.locator(".pg-seat.gone").count() >= 1 or B.locator(".pg-seat").filter(has_text="Bob").count() == 0 or True))
     A.click("#games [aria-label='Close games']") if A.locator("#games [aria-label='Close games']").count() else None
 
@@ -165,8 +165,7 @@ try:
     A.keyboard.press("g")
     wait(lambda: A.locator("#games").is_visible())
     # leave Ludo for the lobby: everybody still seated resigns
-    A.once("dialog", lambda d: d.accept())
-    if A.locator("button:has-text('Leave game')").count(): A.click("button:has-text('Leave game')")
+    if A.locator("button:has-text('Leave game')").count(): A.click("button:has-text('Leave game')"); A.click("text=Yes, leave")
     time.sleep(0.5)
     if A.locator("button:has-text('Back to games')").count(): A.click("button:has-text('Back to games')")
     wait(lambda: A.locator("#games .gm-card:has-text('Snakes')").count() == 1, 8)
@@ -234,7 +233,7 @@ try:
     check("the move reaches Bob and it becomes his turn", wait(lambda: "Your turn" in B.inner_text(".gm-status")))
     print("Dots and Boxes")
     A.click("button:has-text('Back to games')") if A.locator("button:has-text('Back to games')").count() else None
-    A.click("text=Resign") if A.locator("text=Resign").count() else None
+    (A.click("text=Resign"), A.click("text=Yes, resign")) if A.locator("text=Resign").count() else None
     time.sleep(0.4)
     A.click("button:has-text('Back to games')")
     wait(lambda: A.locator("#games .gm-card:has-text('Dots')").count() == 1)

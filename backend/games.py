@@ -18,8 +18,10 @@ from collections import Counter
 
 KINDS = ("chess", "connect4", "tictactoe", "reversi", "checkers", "dots")
 PARTY_KINDS = ("ludo", "snakes", "business")                       # three or more seats: see party.py
+SOCIAL_KINDS = ("draw", "phone", "lastcard", "agents", "charades", "imposter")   # hidden words and cards, rounds by the clock: see social.py
 TITLES = {"chess": "Chess", "connect4": "Connect Four", "tictactoe": "Tic-Tac-Toe", "reversi": "Reversi", "checkers": "Checkers", "dots": "Dots and Boxes",
-          "ludo": "Ludo", "snakes": "Snakes and Ladders", "business": "Business"}
+          "ludo": "Ludo", "snakes": "Snakes and Ladders", "business": "Business",
+          "draw": "Draw and Guess", "phone": "Sketch Phone", "lastcard": "Last Card", "agents": "Word Agents", "charades": "Dumb Charades", "imposter": "Imposter"}
 
 
 class GameError(Exception):
@@ -912,7 +914,10 @@ class GameSession:
 # --------------------------------------------------------------------------- #
 #  One entry point for rooms.py: two-seat games live here, bigger tables in party.py
 # --------------------------------------------------------------------------- #
-def new_session(kind):
+def new_session(kind, picker=None):
+    if kind in SOCIAL_KINDS:
+        import social
+        return social.new(kind, picker)
     if kind in PARTY_KINDS:
         import party
         return party.PartySession(kind)
@@ -921,6 +926,8 @@ def new_session(kind):
 
 def restore_session(pub, members):
     kind = pub.get("kind") if isinstance(pub, dict) else None
+    if kind in SOCIAL_KINDS:                       # no browser knows the hidden half of these, so they cannot be brought back
+        raise GameError("bad_state", "This game cannot be restored.")
     if kind in PARTY_KINDS:
         import party
         return party.PartySession.restore(pub, members)

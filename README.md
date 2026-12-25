@@ -230,6 +230,18 @@ The browser library is vendored in `frontend/assets/vendor/livekit-client.umd.js
 
 ## Games
 Press `g` in a room (or the gamepad button in the call dock). **Bots:** while nobody is playing, anyone at the table can fill an empty seat with an easy, medium or hard computer player, or remove one. Easy plays randomly (Business: cautious); medium looks one move ahead; hard searches several moves within about a second per turn. Bots play every game, take their turns on their own, and a game with only bots left closes. Bots accept trades in Business and never propose them. Snakes and Ladders is pure dice, so its bots only roll. Chess, Connect Four, Tic-Tac-Toe and Reversi run on the server, which checks every move; the lobby shows the open seats and anyone can spectate. The first two to sit play; leaving a running game resigns it; a rematch swaps colours and keeps the series score. A game survives a backend restart while someone stays connected.
+- **Party games for the whole room** (`backend/social.py`, `backend/words.py`; `frontend/assets/js/socialgames.js`, `drawpad.js`):
+  - *Draw and Guess* (like skribbl.io): 2-12 players, 40-180 s a turn, live drawing with fill and undo, letter hints, points for speed. People can join a running game.
+  - *Dumb Charades*: the actor's call camera fills the stage; without a camera, emoji clues and signs. Hindi, Bengali and English films, actions, or your own words. Answers said aloud can be awarded.
+  - *Last Card* (UNO-style rules, own design): 2-8 players or bots, optional piling up of +2 / +4, "Last card!" and catching.
+  - *Word Agents* (Codenames-style): 4-12 players in two teams.
+  - *Sketch Phone* (Gartic Phone-style): 3-12 players write, draw and describe in turn, then open the books together.
+  - *Imposter*: 3-12 players; one does not know the word.
+  - **Words:** about 700 hand-picked words plus generators for some 20,000 word mixes and 57,000 sentences, without any download; the host can add up to 300 own words. A room does not get a word twice until its list is used up.
+  - **Secrets:** hidden words and hands are never sent to other browsers. For the same reason a party game cannot be brought back when the server restarts in the middle of it (board games can).
+- **Screens:** the board takes the room that is left on any screen, from a 320 px phone to a desktop. On tall screens the players sit above and below it, on wide ones beside it; on a phone held sideways the call dock moves under the side panel. Pieces can be tapped or dragged, moves are animated (not when the device asks for reduced motion), *Rules* explains each game, and giving up a game asks first.
+- **Keys:** arrow keys move over the squares, space rolls the dice or ends the turn, Esc puts away what is on top and then closes the games.
+- **Files:** `games.js` (sheet, lobby, two-player boards), `partygames.js` (Ludo, Snakes and Ladders, Business), `gameart.js` (pieces, dice, pictures, motion), `games.css`.
 - **Lichess:** *Create a Lichess game* calls Lichess's open-challenge API (no account needed) and gives a white link and a black link; send them to the room with one tap. Both players open their own link.
 - **Chess.com** has no public API for creating games, so the app only opens its play page; share the game link in chat (links in chat are clickable).
 - Party games (skribbl.io, Gartic Phone, Codenames, playingcards.io) open in a new tab; paste the room link they give you into the chat.

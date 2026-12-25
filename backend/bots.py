@@ -62,6 +62,8 @@ def delay():
 # ------------------------------------------------------------ public entry
 def candidates(session, seat, level, rng=random):
     """Ordered actions for the bot in `seat`: ("move", value) or ("draw", accept)."""
+    if hasattr(session, "bot_moves"):                       # social.py: the game knows best what fits
+        return [("move", mv) for mv in session.bot_moves(seat, level, rng)]
     if session.kind in ("ludo", "snakes", "business"):
         return _party(session, seat, level, rng)
     return _two_seat(session, seat, level, rng)

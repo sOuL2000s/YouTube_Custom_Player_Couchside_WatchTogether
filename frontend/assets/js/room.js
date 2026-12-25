@@ -27,7 +27,7 @@ export const R = {
 
 export const roomActive = () => !!R.code;
 export const isHost = () => !!R.mid && R.host === R.mid;
-const serverNow = () => Date.now() + R.offset;
+export const serverNow = () => Date.now() + R.offset;
 
 const SESSION_KEY = 'ytp.room';
 const session = {
@@ -158,6 +158,8 @@ export async function sendGame(op, payload = {}) {
     return null;
   }
 }
+/** Draw and Guess: pieces of my drawing for everybody else. */
+export const sendGameDraw = (ops) => sendFast('gdraw', { ops }, { retries: 2 });
 export const sendReaction = (emoji) => sendFast('react', { emoji });
 
 let iceCache = null;
@@ -222,6 +224,7 @@ function openStream() {
   listen('rtc', (d) => emit('room:rtc', d));
   listen('draw', (d) => emit('room:draw', d));
   listen('game', (d) => applyGame(d.game));
+  listen('gdraw', (d) => emit('room:gdraw', d));
   listen('react', (d) => emit('room:react', d));
   src.onerror = () => {
     if (mySeq !== connectSeq) return;

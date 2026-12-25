@@ -1,22 +1,31 @@
 // Screens for the games with three or more seats: Ludo, Snakes and Ladders and Business (see backend/party.py).
 // As everywhere in Couchside's games, the server is the referee and rolls the dice: this file only draws what it says
 // and sends the one action you picked.
-import { h } from './util.js';
+import { h, icon } from './util.js';
 import { sendGame, memberName } from './room.js';
 import { toast } from './toast.js';
-import { botControls } from './botcontrols.js';
+import { botControls, botRemove } from './botcontrols.js';
+import { svg, die, symbol, picture, play, confetti } from './gameart.js';
 
-const SVG = 'http://www.w3.org/2000/svg';
-const svg = (tag, attrs = {}, ...kids) => {
-  const n = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(attrs)) if (v != null && v !== false) n.setAttribute(k, v);
-  kids.flat().forEach((k) => k != null && k !== false && n.append(k));
-  return n;
-};
-const COLORS = ['#e53935', '#43a047', '#f9a825', '#1e88e5', '#8e24aa', '#00897b'];
+const LUDO_COLORS = ['#e5484d', '#2f9e5b', '#f2ab1d', '#2f7fdb'];
+const BIZ_COLORS = ['#f08c1a', '#0f9d8f', '#9142b8', '#7d8f1e', '#f0525f', '#56708a'];         // Saffron, Teal, Plum, Olive, Coral, Slate
+const colorsOf = (g) => (g.kind === 'business' ? BIZ_COLORS : LUDO_COLORS);
 const act = (move) => sendGame('move', { move }).then((r) => { if (r && r.ok === false && r.message) toast(r.message); return r; });
-const DICE = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
 const ui = { selSq: null, trade: null };                 // Business: the square looked at, the trade being put together
+
+/** Esc: put away the card or the trade form first. True when there was something to put away. */
+export function escapeParty() {
+  if (ui.selSq == null && !ui.trade) return false;
+  ui.selSq = null; ui.trade = null;
+  return true;
+}
+export function resetParty() { ui.selSq = null; ui.trade = null; }
+
+const rollButton = (label = 'Roll the dice') => h('button', { type: 'button', class: 'btn btn-primary btn-lg gm-go', 'data-go': '1', onClick: (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;                                       // one tap, one roll; the next drawing brings a fresh button
+  act({ a: 'roll' }).then((r) => { if (!r || r.ok === false) b.disabled = false; });
+} }, label);
 
 // -------------------------------------------------------------------- Ludo --
 const TRACK = [];
@@ -49,49 +58,81 @@ function ludoXY(seat, p, i) {
   return [c + 0.5, r + 0.5];
 }
 
-function ludoBoard(g, me) {
+
+function ludoBoard(g, me, { ch, after }) {
   const st = g.state;
-  const root = svg('svg', { viewBox: '0 0 15 15', class: 'pg-ludo', role: 'img', 'aria-label': 'Ludo board' });
-  root.append(svg('rect', { x: 0, y: 0, width: 15, height: 15, fill: '#fafafa', rx: 0.3 }));
+  const COLORS = LUDO_COLORS;
+  const root = svg('svg', { viewBox: '-0.25 -0.25 15.5 15.5', class: 'pg-ludo', role: 'group', 'aria-label': 'Ludo board' });
+  root.append(svg('rect', { x: -0.25, y: -0.25, width: 15.5, height: 15.5, rx: 0.7, fill: '#fffdf8' }));
   for (let s = 0; s < 4; s++) {
     const [r0, c0] = BASE_ORIGIN[s];
-    root.append(svg('rect', { x: c0, y: r0, width: 6, height: 6, fill: COLORS[s], opacity: g.active.includes(s) ? 0.9 : 0.25 }));
-    root.append(svg('rect', { x: c0 + 1, y: r0 + 1, width: 4, height: 4, fill: '#fff', rx: 0.5, opacity: 0.85 }));
+    const on = g.active.includes(s);
+    const yard = svg('g', { opacity: on ? 1 : 0.35 }, svg('rect', { x: c0 + 0.08, y: r0 + 0.08, width: 5.84, height: 5.84, rx: 0.55, fill: COLORS[s] }),
+      svg('rect', { x: c0 + 0.95, y: r0 + 0.95, width: 4.1, height: 4.1, rx: 0.9, fill: '#fffdf8' }),
+      BASE_SPOTS.map(([dr, dc]) => svg('circle', { cx: c0 + dc, cy: r0 + dr, r: 0.66, fill: COLORS[s], opacity: 0.22 })));
+    if (g.status === 'playing' && g.turn === s) yard.append(svg('rect', { x: c0 + 0.95, y: r0 + 0.95, width: 4.1, height: 4.1, rx: 0.9, class: 'pg-yard', stroke: COLORS[s] }));
+    root.append(yard);
   }
+  const square = (r, c, fill) => svg('rect', { x: c + 0.04, y: r + 0.04, width: 0.92, height: 0.92, rx: 0.14, fill });
   TRACK.forEach(([r, c], i) => {
     const startOf = [0, 13, 26, 39].indexOf(i);
-    root.append(svg('rect', { x: c, y: r, width: 1, height: 1, fill: startOf >= 0 ? COLORS[startOf] : '#fff', stroke: '#9e9e9e', 'stroke-width': 0.04 }));
-    if (LUDO_SAFE.has(i) && startOf < 0) root.append(svg('text', { x: c + 0.5, y: r + 0.74, 'text-anchor': 'middle', 'font-size': 0.7, fill: '#757575' }, '★'));
+    root.append(square(r, c, startOf >= 0 ? COLORS[startOf] : '#ece7dc'));
+    if (LUDO_SAFE.has(i)) root.append(svg('path', { d: 'M0-.34.1-.11.34-.1.15.06.21.3 0 .16-.21.3-.15.06-.34-.1-.1-.11z', transform: `translate(${c + 0.5} ${r + 0.52})`, fill: startOf >= 0 ? '#fff' : '#a59c89' }));
   });
-  for (let s = 0; s < 4; s++) for (let p = 51; p <= 55; p++) { const [r, c] = homeCell(s, p); root.append(svg('rect', { x: c, y: r, width: 1, height: 1, fill: COLORS[s], opacity: 0.7, stroke: '#9e9e9e', 'stroke-width': 0.04 })); }
+  for (let s = 0; s < 4; s++) for (let p = 51; p <= 55; p++) { const [r, c] = homeCell(s, p); root.append(square(r, c, COLORS[s])); }
   root.append(svg('polygon', { points: '6,6 9,6 7.5,7.5', fill: COLORS[1] }), svg('polygon', { points: '9,6 9,9 7.5,7.5', fill: COLORS[2] }),
-    svg('polygon', { points: '9,9 6,9 7.5,7.5', fill: COLORS[3] }), svg('polygon', { points: '6,9 6,6 7.5,7.5', fill: COLORS[0] }));
+    svg('polygon', { points: '9,9 6,9 7.5,7.5', fill: COLORS[3] }), svg('polygon', { points: '6,9 6,6 7.5,7.5', fill: COLORS[0] }),
+    svg('path', { d: 'M6 6l3 3M9 6 6 9', stroke: '#fffdf8', 'stroke-width': 0.08 }));
+
   const myTurn = g.status === 'playing' && g.turn === me;
-  const stack = new Map();
-  for (const s of g.active) {
-    (st.tokens[String(s)] || []).forEach((p, i) => {
-      const [x, y] = ludoXY(s, p, i);
-      const key = `${x.toFixed(1)},${y.toFixed(1)}`;
-      const n = stack.get(key) || 0; stack.set(key, n + 1);
-      const can = myTurn && s === me && st.legal.includes(i);
-      const c = svg('circle', { cx: x + (n % 2 ? 0.18 : n ? -0.18 : 0), cy: y + (n > 1 ? 0.18 : 0), r: 0.42, fill: COLORS[s], stroke: can ? '#000' : '#fff', 'stroke-width': can ? 0.12 : 0.1, class: can ? 'pg-token can' : 'pg-token', 'aria-label': `${g.labels[s]} token ${i + 1}` });
-      if (can) { c.setAttribute('tabindex', '0'); c.setAttribute('role', 'button'); c.addEventListener('click', () => act({ a: 'move', token: i })); c.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act({ a: 'move', token: i }); } }); }
-      root.append(c);
-    });
-  }
+  const cells = new Map();                                          // tokens that share a square stand side by side
+  for (const s of g.active) (st.tokens[String(s)] || []).forEach((p, i) => {
+    const [x, y] = ludoXY(s, p, i);
+    const key = `${x.toFixed(1)},${y.toFixed(1)}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push({ s, i, p, x, y });
+  });
+  const tokens = [];
+  for (const list of cells.values()) list.forEach((t, k) => {
+    const n = list.length;
+    const [dx, dy] = n === 1 ? [0, 0] : n === 2 ? [[-0.2, 0], [0.2, 0]][k] : [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]][k % 4];
+    const { s, i, p } = t;
+    const can = myTurn && s === me && st.legal.includes(i);
+    const x = t.x + dx, y = t.y + dy, size = n === 1 ? 1 : n === 2 ? 0.76 : 0.66;
+    const body = svg('g', { class: 'pg-tokbody', transform: `scale(${size})` }, can ? svg('circle', { r: 0.62, class: 'pg-ring' }) : null,
+      svg('circle', { cy: 0.07, r: 0.45, fill: 'rgba(0,0,0,.28)' }), svg('circle', { r: 0.43, fill: '#fffdf8' }), svg('circle', { r: 0.35, fill: COLORS[s] }), svg('circle', { r: 0.17, fill: '#fffdf8', opacity: 0.55 }));
+    const mover = svg('g', {}, body);
+    const tok = svg('g', { transform: `translate(${x} ${y})`, class: can ? 'pg-token can' : 'pg-token', role: can ? 'button' : null, tabindex: can ? 0 : null, 'data-k': can ? `t${i}` : null, 'aria-label': `${g.labels[s]} token ${i + 1}${can ? ', can move' : ''}` }, mover);
+    if (can) {
+      tok.prepend(svg('circle', { r: 0.85, fill: 'transparent' }));                    // a finger-sized target
+      const go = () => act({ a: 'move', token: i });
+      tok.addEventListener('click', go);
+      tok.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    }
+    tokens.push([can ? 1 : 0, tok]);
+    const was = ch.prev?.tokens?.[String(s)]?.[i];
+    if (was == null || was === p) return;
+    const from = (q) => { const [a, b] = ludoXY(s, q, i); return { transform: `translate(${(a - x).toFixed(3)}px, ${(b - y).toFixed(3)}px)` }; };
+    if (p > was) {                                                   // walk square by square
+      const path = was === -1 ? [from(-1), { transform: 'none' }] : [...Array.from({ length: p - was }, (_, k2) => from(was + k2)), { transform: 'none' }];
+      after.push(() => play(mover, path, { duration: Math.max(260, 110 * (path.length - 1)), elapsed: ch.elapsed, easing: 'linear' }));
+    } else after.push(() => play(mover, [from(was), { transform: 'none' }], { duration: 380, delay: 450, elapsed: ch.elapsed, easing: 'ease-in' }));   // captured: back to base
+  });
+  tokens.sort((a, b) => a[0] - b[0]).forEach(([, t]) => root.append(t));               // the ones you can move lie on top
   return root;
 }
 
-function ludoPanel(g, me) {
+/** The die, what just happened, and the button: the same strip for Ludo and Snakes and Ladders. */
+function dicePanel(g, me, { ch }, hint) {
   const st = g.state;
   const myTurn = g.status === 'playing' && g.turn === me;
-  const last = st.last ? DICE[st.last.value - 1] : '';
+  const before = ch.prev;
+  const rolled = !!st.last && ch.elapsed < 700 && !!before && st.log !== before.log && (/rolled|reached/.test(st.log));
   return h('div', { class: 'pg-panel' },
-    h('div', { class: 'pg-dice', 'aria-live': 'polite' }, h('span', { class: 'pg-die', style: st.last ? `color:${COLORS[st.last.seat]}` : '' }, last || '🎲')),
-    h('div', { class: 'muted small' }, st.log),
-    myTurn && st.dice == null ? h('button', { type: 'button', class: 'btn btn-primary btn-lg', onClick: () => act({ a: 'roll' }) }, 'Roll the dice') : '',
-    myTurn && st.dice != null ? h('div', { class: 'muted small' }, 'Tap one of your highlighted tokens to move it.') : '');
+    h('div', { class: 'pg-now' }, die(st.last?.value, { color: st.last ? LUDO_COLORS[st.last.seat] : '#8b8b95', rolled }), h('div', { class: 'pg-said' }, turnLine(g, me), h('div', { class: 'muted small', 'aria-live': 'polite' }, hint || st.log))),
+    g.status === 'playing' && me >= 0 ? h('div', { class: 'pg-act' }, myTurn && st.dice == null ? rollButton() : h('div', { class: 'gm-idle' }, myTurn ? 'Tap a glowing token' : 'Waiting for your turn')) : '');
 }
+const ludoPanel = (g, me, cx) => dicePanel(g, me, cx, g.status === 'playing' && g.turn === me && g.state.dice != null ? `You rolled ${g.state.dice}. Pick the token to move.` : null);
 
 // ------------------------------------------------------- Snakes and Ladders --
 const cellXY = (n) => {
@@ -101,64 +142,86 @@ const cellXY = (n) => {
   return [c * 10 + 5, (9 - r) * 10 + 5];
 };
 
-function snakesBoard(g) {
+
+const SNAKE_INK = [['#2f8f57', '#8ddba8'], ['#b0418a', '#f0a8d6'], ['#3d6fc4', '#a9c8fb'], ['#c2572b', '#fbc09f']];
+function snakesBoard(g, me, { ch, after }) {
   const st = g.state;
   const root = svg('svg', { viewBox: '0 0 100 100', class: 'pg-snakes', role: 'img', 'aria-label': 'Snakes and Ladders board' });
   for (let n = 1; n <= 100; n++) {
     const [x, y] = cellXY(n);
-    root.append(svg('rect', { x: x - 5, y: y - 5, width: 10, height: 10, fill: (Math.floor((n - 1) / 10) + ((n - 1) % 10)) % 2 ? '#fff3e0' : '#ffe0b2', stroke: '#e0c9a6', 'stroke-width': 0.2 }));
-    root.append(svg('text', { x: x - 4.5, y: y - 2.6, 'font-size': 2.6, fill: '#8d6e63' }, String(n)));
+    const row = Math.floor((n - 1) / 10), col = (x - 5) / 10;
+    root.append(svg('rect', { x: x - 5, y: y - 5, width: 10.05, height: 10.05, fill: n === 100 ? '#ffd76a' : (row + col) % 2 ? '#fff4dc' : '#fbdca8' }));
+    root.append(svg('text', { x: x - 4.3, y: y - 1.9, 'font-size': 2.7, 'font-weight': 700, fill: '#8a6238' }, String(n)));
   }
   for (const [a, b] of Object.entries(st.ladders)) {
     const [x1, y1] = cellXY(+a); const [x2, y2] = cellXY(b);
-    const dx = y2 - y1, dy = x1 - x2, len = Math.hypot(dx, dy) || 1, ox = (dx / len) * 1.1, oy = (dy / len) * 1.1;
-    root.append(svg('line', { x1: x1 + ox, y1: y1 + oy, x2: x2 + ox, y2: y2 + oy, stroke: '#6d4c41', 'stroke-width': 0.7 }), svg('line', { x1: x1 - ox, y1: y1 - oy, x2: x2 - ox, y2: y2 - oy, stroke: '#6d4c41', 'stroke-width': 0.7 }));
-    for (let k = 1; k < 5; k++) { const t = k / 5; root.append(svg('line', { x1: x1 + ox + (x2 - x1) * t, y1: y1 + oy + (y2 - y1) * t, x2: x1 - ox + (x2 - x1) * t, y2: y1 - oy + (y2 - y1) * t, stroke: '#8d6e63', 'stroke-width': 0.6 })); }
+    const len = Math.hypot(x2 - x1, y2 - y1), rungs = Math.max(2, Math.round(len / 4.2));
+    const lad = svg('g', { transform: `translate(${x1} ${y1}) rotate(${Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI})`, class: 'pg-ladder' });
+    for (let k = 1; k < rungs; k++) lad.append(svg('path', { d: `M${(len * k) / rungs}-1.5v3` }));
+    lad.append(svg('path', { d: `M-1.2-1.5H${len + 1.2}M-1.2 1.5H${len + 1.2}`, class: 'rail' }));
+    root.append(lad);
   }
-  for (const [a, b] of Object.entries(st.snakes)) {
+  Object.entries(st.snakes).forEach(([a, b], idx) => {
     const [x1, y1] = cellXY(+a); const [x2, y2] = cellXY(b);
-    const mx = (x1 + x2) / 2 + (y2 - y1) * 0.18, my = (y1 + y2) / 2 - (x2 - x1) * 0.18;
-    root.append(svg('path', { d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}`, fill: 'none', stroke: '#2e7d32', 'stroke-width': 1.6, 'stroke-linecap': 'round', opacity: 0.9 }), svg('circle', { cx: x1, cy: y1, r: 1.9, fill: '#1b5e20' }));
-  }
-  const stack = new Map();
-  for (const s of g.active) {
-    const n = st.pos[String(s)];
-    if (!n) continue;
-    const [x, y] = cellXY(n);
-    const k = stack.get(n) || 0; stack.set(n, k + 1);
-    root.append(svg('circle', { cx: x + (k % 2 ? 2.6 : -2.6), cy: y + (k > 1 ? 2.6 : 1.8), r: 2.9, fill: COLORS[s], stroke: '#fff', 'stroke-width': 0.6 }));
-  }
+    const [ink, spots] = SNAKE_INK[idx % SNAKE_INK.length];
+    const len = Math.hypot(x2 - x1, y2 - y1), waves = Math.max(2, Math.round(len / 13)), amp = Math.min(3.2, len / 9) * (idx % 2 ? 1 : -1);
+    let d = 'M0 0';
+    for (let k = 0; k < waves; k++) { const w = len / waves; d += `Q${w * (k + 0.5)} ${(k % 2 ? -2 : 2) * amp} ${w * (k + 1)} 0`; }
+    const turnDeg = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
+    root.append(svg('g', { transform: `translate(${x1} ${y1}) rotate(${turnDeg})` },
+      svg('path', { d, fill: 'none', stroke: 'rgba(60,35,10,.22)', 'stroke-width': 2.9, 'stroke-linecap': 'round', transform: 'translate(.3 .5)' }),
+      svg('path', { d, fill: 'none', stroke: ink, 'stroke-width': 2.4, 'stroke-linecap': 'round' }),
+      svg('path', { d, fill: 'none', stroke: spots, 'stroke-width': 0.8, 'stroke-linecap': 'round', 'stroke-dasharray': '.1 2.3' }),
+      svg('path', { d: 'M-2.2 0h-1.5l-.8-.6m.8.6-.8.6', fill: 'none', stroke: '#d23b4a', 'stroke-width': 0.35, 'stroke-linecap': 'round' }),
+      svg('ellipse', { rx: 2.4, ry: 1.9, fill: ink }), svg('circle', { cx: -0.8, cy: -0.85, r: 0.6, fill: '#fff' }), svg('circle', { cx: -0.8, cy: 0.85, r: 0.6, fill: '#fff' }), svg('circle', { cx: -1, cy: -0.85, r: 0.3, fill: '#111' }), svg('circle', { cx: -1, cy: 0.85, r: 0.3, fill: '#111' })));
+  });
+  const here = new Map();
+  for (const s of g.active) { const n = st.pos[String(s)]; if (n) here.set(n, [...(here.get(n) || []), s]); }
+  for (const [n, seats] of here) seats.forEach((s, k) => {
+    const [cx, cy] = cellXY(n);
+    const [dx, dy] = seats.length === 1 ? [0.6, 1] : [[-2, -1.2], [2, -1.2], [-2, 2.2], [2, 2.2]][k];
+    const x = cx + dx, y = cy + dy, r = seats.length === 1 ? 3 : 2.1;
+    const turn = g.status === 'playing' && g.turn === s;
+    const mover = svg('g', {}, turn ? svg('circle', { r: r + 1, class: 'pg-ring thin' }) : null, svg('circle', { cy: 0.5, r: r + 0.1, fill: 'rgba(0,0,0,.35)' }), svg('circle', { r, fill: '#fffdf8' }), svg('circle', { r: r * 0.8, fill: LUDO_COLORS[s] }), svg('circle', { r: r * 0.36, fill: '#fffdf8', opacity: 0.55 }));
+    root.append(svg('g', { transform: `translate(${x} ${y})`, class: 'pg-token' }, mover));
+    const was = ch.prev?.pos?.[String(s)];
+    if (was == null || was === n || st.last?.seat !== s) return;
+    const land = Math.min(100, st.last.from + st.last.value);
+    const pts = [];
+    for (let q = Math.max(1, st.last.from); q <= land; q++) pts.push(cellXY(q));
+    const px = ([a, b]) => ({ transform: `translate(${(a - x).toFixed(2)}px, ${(b - y).toFixed(2)}px)` });
+    const walk = 110 * pts.length, slide = land === n ? 0 : 480, total = walk + slide;
+    const frames = pts.map((q, i) => ({ ...px(q), offset: pts.length === 1 ? 0 : ((i / (pts.length - 1)) * walk) / total }));
+    if (slide || pts.length === 1) frames.push({ transform: 'none', offset: 1 }); else frames[frames.length - 1] = { transform: 'none', offset: 1 };
+    after.push(() => play(mover, frames, { duration: total, delay: 250, elapsed: ch.elapsed, easing: 'linear' }));
+  });
   return root;
 }
-
-function snakesPanel(g, me) {
-  const st = g.state;
-  const myTurn = g.status === 'playing' && g.turn === me;
-  const lines = g.active.map((s) => h('div', { class: 'pg-row' }, h('i', { class: 'pg-dot', style: `background:${COLORS[s]}` }), h('span', null, `${g.labels[s]}${g.names[s] ? ` — ${g.names[s]}` : ''}`), h('strong', null, st.pos[String(s)] || 'start')));
-  return h('div', { class: 'pg-panel' },
-    h('div', { class: 'pg-dice' }, h('span', { class: 'pg-die', style: st.last ? `color:${COLORS[st.last.seat]}` : '' }, st.last ? DICE[st.last.value - 1] : '🎲')),
-    h('div', { class: 'muted small' }, st.log), ...lines,
-    myTurn ? h('button', { type: 'button', class: 'btn btn-primary btn-lg', onClick: () => act({ a: 'roll' }) }, 'Roll the dice') : '');
-}
+const snakesPanel = (g, me, cx) => dicePanel(g, me, cx);
 
 // ---------------------------------------------------------------- Business --
 const GROUP_COLORS = { brown: '#8d6e63', sky: '#4fc3f7', pink: '#f06292', orange: '#ff9800', red: '#e53935', yellow: '#fdd835', green: '#43a047', navy: '#3949ab' };
 const sqCell = (i) => (i <= 10 ? [10, 10 - i] : i <= 19 ? [10 - (i - 10), 0] : i <= 30 ? [0, i - 20] : [i - 30, 10]);
-const GLYPH = { station: '🚉', utility: '💡', luck: '❓', tax: '💸', go: '▶', jail: '⛓', free: '☕', gojail: '👮' };
+const sideOf = (i) => (i % 10 === 0 ? 'corner' : i < 10 ? 'south' : i < 20 ? 'west' : i < 30 ? 'north' : 'east');
+const CODES = { Bengaluru: 'BLR', Chandigarh: 'CHD' };                        // what a square says on a phone; tap it for the whole card
+const shortName = (sq) => CODES[sq.name] || sq.name.slice(0, 3).toUpperCase();
 const NSQ = 40;                                              // squares on the ring
-const CELL = 100 / 11;                                       // one square, in % of the board
-const STACK = [[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]];   // where up to four pieces sit on one square
+const DEEP = 1.6;                                            // how deep the ring is, in square widths (games.css uses the same number)
+const UNIT = 100 / (9 + 2 * DEEP);                           // one square width, in % of the board
+const line = (k) => (k === 0 ? DEEP / 2 : k === 10 ? 9 + DEEP * 1.5 : DEEP + k - 0.5) * UNIT;
+const sqXY = (i) => { const [r, c] = sqCell(i); return [line(c), line(r)]; };
+const STACK = [[-0.26, -0.3], [0.26, -0.3], [-0.26, 0.3], [0.26, 0.3], [0, 0], [0, 0.55]];   // where up to six pieces stand on one square
 const WALK_MS = 150;                                         // time per square while a piece walks
 
 // Piece positions survive redraws, so a piece can walk from where it was to where the server says it is.
 const biz = {
   game: null, shown: new Map(), goal: new Map(), walk: new Map(), els: new Map(), layer: null,
-  cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null,
+  cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null, rolledAt: 0,
 };
 
 function resetBiz(gameId) {
   for (const t of biz.walk.values()) clearTimeout(t);
-  Object.assign(biz, { game: gameId, shown: new Map(), goal: new Map(), walk: new Map(), cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null });
+  Object.assign(biz, { game: gameId, shown: new Map(), goal: new Map(), walk: new Map(), cash: new Map(), delta: new Map(), owners: [], fresh: new Map(), diceKey: null, rolledAt: 0 });
 }
 
 /** Put every piece on the square it is showing right now, fanning out pieces that share a square. */
@@ -171,12 +234,12 @@ function layoutTokens() {
     bySq.get(i).push(s);
   }
   for (const [i, seats] of bySq) {
-    const [r, c] = sqCell(i);
+    const [x, y] = sqXY(i);
     seats.sort((a, b) => a - b).forEach((s, k) => {
       const [dx, dy] = seats.length === 1 ? [0, 0] : STACK[k % STACK.length];
       const el = biz.els.get(s);
-      el.style.left = `${((c + 0.5 + dx) * CELL).toFixed(3)}%`;
-      el.style.top = `${((r + 0.5 + dy) * CELL).toFixed(3)}%`;
+      el.style.left = `${(x + dx * UNIT).toFixed(3)}%`;
+      el.style.top = `${(y + dy * UNIT).toFixed(3)}%`;
     });
   }
 }
@@ -201,8 +264,36 @@ function walkTo(s, target) {
   biz.walk.set(s, setTimeout(tick, WALK_MS));
 }
 
+/** The card of one square, shown in the middle of the board. */
+function deed(g, me, i, buying) {
+  const st = g.state;
+  const sq = st.board[i];
+  const o = st.owner[i];
+  const myTurn = g.status === 'playing' && g.turn === me;
+  const color = sq.group ? GROUP_COLORS[sq.group] : '#4a5a63';
+  const card = h('div', { class: `pg-info${buying ? ' buying' : ''}` },
+    h('div', { class: `pg-deed${sq.group === 'yellow' || sq.group === 'sky' ? ' dark' : ''}`, style: `background:${color}` }, sq.type === 'prop' ? '' : symbol(sq.type), h('strong', null, sq.name),
+      buying ? '' : h('button', { type: 'button', class: 'pg-x', 'aria-label': 'Close card', onClick: () => { ui.selSq = null; g.__repaint?.(); } }, icon('x', 16))));
+  const body = h('div', { class: 'pg-deedbody' });
+  if (sq.price) body.append(h('div', { class: 'pg-facts' }, h('span', null, `₹${sq.price}`), h('span', null, o != null ? [h('i', { class: 'pg-dot', style: `background:${BIZ_COLORS[o]}` }), `${g.labels[o]}${st.mort[i] ? ', mortgaged' : ''}`] : 'For sale')));
+  if (sq.rent) {
+    body.append(h('ol', { class: 'pg-rents', 'aria-label': 'Rent' }, ...sq.rent.map((r, k) => h('li', { class: o != null && st.houses[i] === k ? 'now' : '' }, h('span', null, k === 0 ? 'Rent' : k === 5 ? 'Hotel' : `${k} house${k > 1 ? 's' : ''}`), h('b', null, `₹${r}`)))),
+      h('div', { class: 'pg-fine' }, `House ₹${sq.house}, mortgage ₹${sq.price / 2}`));
+  } else {
+    body.append(h('p', null, { station: 'Rent ₹25, 50, 100 or 200 for one to four stations owned.', utility: 'Rent is 4 times the dice, or 10 times when one player owns both.', luck: 'Draw a card: money, a trip, or jail.', tax: `Pay ₹${sq.amount} to the bank.`,
+      go: 'Collect ₹200 each time you pass.', jail: 'Just visiting, unless you were sent here. Roll doubles or pay ₹50 to leave.', free: 'Nothing happens. Take a breath.', gojail: 'Go straight to jail.' }[sq.type] || ''));
+  }
+  if (myTurn && o === me && ['roll', 'end', 'debt'].includes(st.phase)) {
+    const b = (label, a) => h('button', { type: 'button', class: 'btn', onClick: () => act({ a, sq: i }) }, label);
+    body.append(h('div', { class: 'pg-deedacts' }, sq.group ? [b('Build', 'build'), st.houses[i] ? b('Sell house', 'sell') : ''] : '', st.mort[i] ? b('Unmortgage', 'unmortgage') : b('Mortgage', 'mortgage')));
+  }
+  card.append(body);
+  return card;
+}
+
 function businessBoard(g, me) {
   const st = g.state;
+  const COLORS = BIZ_COLORS;
   if (biz.game !== g.id) resetBiz(g.id);
   const now = Date.now();
 
@@ -210,21 +301,35 @@ function businessBoard(g, me) {
   if (biz.owners.length) st.owner.forEach((o, i) => { if (o != null && biz.owners[i] == null) biz.fresh.set(i, now + 1400); });
   biz.owners = st.owner.slice();
 
-  const grid = h('div', { class: 'pg-biz', role: 'grid', 'aria-label': 'Business board' });
+  const grid = h('div', { class: 'pg-biz', role: 'group', 'aria-label': 'Business board' });
   st.board.forEach((sq, i) => {
     const [r, c] = sqCell(i);
     const owner = st.owner[i];
     const sel = ui.selSq === i;
     const fresh = (biz.fresh.get(i) || 0) > now;
-    const tint = owner != null && sq.price ? `background-color:${COLORS[owner]}2e;` : '';
-    const cell = h('button', { type: 'button', class: `pg-sq t-${sq.type}${sel ? ' sel' : ''}${st.mort[i] ? ' mort' : ''}${fresh ? ' fresh' : ''}`, style: `grid-row:${r + 1};grid-column:${c + 1};${tint}`, 'aria-label': `${sq.name}${owner != null ? `, owned by ${g.labels[owner]}` : ''}`, onClick: () => { ui.selSq = sel ? null : i; g.__repaint?.(); } },
-      sq.group ? h('i', { class: 'pg-band', style: `background:${GROUP_COLORS[sq.group]}` }) : '',
-      h('span', { class: 'pg-name' }, GLYPH[sq.type] && sq.type !== 'prop' ? `${GLYPH[sq.type]} ` : '', sq.name),
-      sq.price ? h('span', { class: 'pg-price' }, sq.price) : sq.amount ? h('span', { class: 'pg-price' }, `−${sq.amount}`) : '',
-      owner != null ? h('i', { class: 'pg-owner', style: `background:${COLORS[owner]}` }) : '',
-      st.houses[i] ? h('span', { class: 'pg-houses' }, st.houses[i] === 5 ? '🏨' : '🏠'.repeat(st.houses[i])) : '');
-    grid.append(cell);
+    const houses = st.houses[i];
+    grid.append(h('button', { type: 'button', 'data-k': `q${i}`, class: `pg-sq t-${sq.type} ${sideOf(i)}${sel ? ' sel' : ''}${st.mort[i] ? ' mort' : ''}${fresh ? ' fresh' : ''}${owner != null ? ' owned' : ''}`, style: `grid-row:${r + 1};grid-column:${c + 1};${owner != null ? `--own:${COLORS[owner]}` : ''}`, title: sq.name, 'aria-label': `${sq.name}${sq.price ? `, ${sq.price}` : ''}${owner != null ? `, owned by ${g.labels[owner]}` : ''}${houses ? `, ${houses === 5 ? 'hotel' : `${houses} houses`}` : ''}`, onClick: () => { ui.selSq = sel ? null : i; g.__repaint?.(); } },
+      sq.group ? h('i', { class: 'pg-band', style: `background:${GROUP_COLORS[sq.group]}` }, houses ? h('span', { class: 'pg-houses' }, ...(houses === 5 ? [h('b', { class: 'hotel' })] : Array.from({ length: houses }, () => h('b')))) : '') : '',
+      h('span', { class: 'pg-face' },
+        sq.type !== 'prop' ? symbol(sq.type) : '',
+        h('span', { class: 'pg-name' }, sq.name), sq.type === 'prop' ? h('span', { class: 'pg-code' }, shortName(sq)) : '',
+        sq.price ? h('span', { class: 'pg-price' }, sq.price) : sq.amount ? h('span', { class: 'pg-price' }, `−${sq.amount}`) : ''),
+      owner != null ? h('i', { class: 'pg-owner' }) : ''));
   });
+
+  // the middle of the board: the dice and what just happened, or the card of a square
+  const diceKey = st.dice ? `${st.dice.join('')}|${st.pos[String(g.turn)]}|${g.turn}` : null;
+  if (diceKey && diceKey !== biz.diceKey) biz.rolledAt = now;             // only a new roll tumbles the dice, not every redraw
+  biz.diceKey = diceKey;
+  const buying = st.phase === 'buy' && g.status === 'playing' ? st.pos[String(g.turn)] : null;
+  const card = ui.selSq != null ? ui.selSq : buying;
+  const middle = h('div', { class: 'pg-center' });
+  if (card != null) middle.append(deed(g, me, card, ui.selSq == null));
+  else {
+    middle.append(h('div', { class: 'pg-word', 'aria-hidden': 'true' }, 'Business'),
+      h('div', { class: 'pg-dice' }, ...(st.dice || [null, null]).map((v) => die(v, { color: '#23232b', rolled: now - biz.rolledAt < 700 }))),
+      h('ol', { class: 'pg-log', 'aria-live': 'polite' }, ...st.log.slice(-3).map((x) => h('li', null, x))));
+  }
 
   // the pieces: one element per player, kept on a layer above the squares
   const layer = h('div', { class: 'pg-tokens', 'aria-hidden': 'true' });
@@ -236,25 +341,20 @@ function businessBoard(g, me) {
     if (!biz.shown.has(s)) biz.shown.set(s, target);
     if (biz.goal.get(s) !== target) { biz.goal.set(s, target); walkTo(s, target); }
     const turn = g.status === 'playing' && g.turn === s;
-    const tok = h('div', { class: `pg-piece${turn ? ' turn' : ''}`, style: `background:${COLORS[s]}`, title: `${g.labels[s]}${g.names[s] ? ` — ${g.names[s]}` : ''}` },
-      h('span', null, String(g.labels[s] || '?').charAt(0).toUpperCase()));
+    const tok = h('div', { class: `pg-piece${turn ? ' turn' : ''}`, style: `background-color:${COLORS[s]}`, title: `${g.labels[s]}${g.names[s] ? ` (${g.names[s]})` : ''}` },
+      h('span', null, String(g.names[s] || g.labels[s] || '?').charAt(0).toUpperCase()));
     biz.els.set(s, tok);
     layer.append(tok);
   }
   layoutTokens();
-  return h('div', { class: 'pg-bizwrap' }, grid, layer);
-}
-
-function confetti() {
-  return h('div', { class: 'pg-confetti', 'aria-hidden': 'true' },
-    ...Array.from({ length: 28 }, (_, k) => h('i', { style: `left:${(k * 37) % 100}%;animation-delay:${(k % 7) * 0.12}s;background:${COLORS[k % COLORS.length]}` })));
+  return h('div', { class: 'pg-bizwrap' }, grid, middle, layer);
 }
 
 function tradeForm(g, me, repaint) {
   const st = g.state;
   const t = ui.trade;
   const others = g.active.filter((s) => s !== me);
-  if (!t.to || !others.includes(t.to)) t.to = others[0];
+  if (t.to == null || !others.includes(t.to)) t.to = others[0];
   const mine = st.owner.map((o, i) => (o === me ? i : -1)).filter((i) => i >= 0);
   const theirs = st.owner.map((o, i) => (o === t.to ? i : -1)).filter((i) => i >= 0);
   const pick = (list, key) => h('div', { class: 'pg-picks' }, list.length ? list.map((i) => h('label', { class: 'pg-pick' },
@@ -270,84 +370,47 @@ function tradeForm(g, me, repaint) {
       h('button', { type: 'button', class: 'btn', onClick: () => { ui.trade = null; repaint(); } }, 'Cancel')));
 }
 
-function businessPanel(g, me, repaint) {
+function businessPanel(g, me, cx) {
   const st = g.state;
+  const repaint = cx.paint;
   const myTurn = g.status === 'playing' && g.turn === me;
   const nm = (s) => g.labels[s];
-  const out = h('div', { class: 'pg-panel biz' });
-  const diceKey = st.dice ? `${st.dice.join('')}|${st.log[st.log.length - 1] || ''}` : null;
-  const rolled = !!st.dice && diceKey !== biz.diceKey;      // only a new roll tumbles the dice, not every redraw
-  biz.diceKey = diceKey;
-  if (st.dice) out.append(h('div', { class: 'pg-dice' }, h('span', { class: `pg-die${rolled ? ' roll' : ''}` }, DICE[st.dice[0] - 1], DICE[st.dice[1] - 1])));
-  const clock = Date.now();
-  out.append(h('div', { class: 'pg-players' }, ...g.active.map((s) => {
-    const cash = st.cash[String(s)];
-    const prev = biz.cash.get(s);
-    if (prev != null && prev !== cash) biz.delta.set(s, { d: cash - prev, until: clock + 1800 });
-    biz.cash.set(s, cash);
-    const dl = biz.delta.get(s);
-    const shown = dl && dl.until > clock;
-    return h('div', { class: `pg-prow${g.turn === s ? ' turn' : ''}` },
-      h('i', { class: 'pg-dot', style: `background:${COLORS[s]}` }),
-      h('span', null, `${nm(s)}${g.names[s] ? ` — ${g.names[s]}` : ''}${s === me ? ' (you)' : ''}${st.jail[String(s)] != null ? ' ⛓' : ''}`),
-      h('span', { class: 'pg-amt' }, shown ? h('em', { class: `pg-delta ${dl.d > 0 ? 'up' : 'down'}` }, `${dl.d > 0 ? '+' : '−'}₹${Math.abs(dl.d)}`) : '', h('strong', null, `₹${cash}`)));
-  })));
-  out.append(h('ol', { class: 'pg-log', 'aria-live': 'polite' }, ...st.log.slice(-5).map((x) => h('li', null, x))));
-  if (g.status === 'over' && g.result && g.result.winner != null) {
-    out.append(h('div', { class: 'pg-win' }, h('strong', null, `🏆 ${nm(g.result.winner)} wins!`), confetti()));
-  }
+  const out = h('div', { class: 'pg-panel biz' }, h('div', { class: 'pg-said' }, turnLine(g, me)));
 
   // an offer waiting for me (answerable at any time) or one I sent
   const tr = st.trade;
   if (tr) {
-    const list = (arr) => arr.length ? arr.map((i) => st.board[i].name).join(', ') : 'nothing';
-    const text = `${nm(tr.from)} gives ${list(tr.give)}${tr.gc ? ` + ₹${tr.gc}` : ''}  for  ${list(tr.take)}${tr.tc ? ` + ₹${tr.tc}` : ''} from ${nm(tr.to)}`;
-    out.append(h('div', { class: 'pg-offer' }, h('strong', null, 'Trade offer'), h('div', { class: 'small' }, text),
+    const list = (arr, cash) => [...arr.map((i) => st.board[i].name), ...(cash ? [`₹${cash}`] : [])].join(', ') || 'nothing';
+    out.append(h('div', { class: 'pg-offer' }, h('strong', null, `${nm(tr.from)} offers ${nm(tr.to)} a trade`),
+      h('dl', null, h('dt', null, `${nm(tr.from)} gives`), h('dd', null, list(tr.give, tr.gc)), h('dt', null, `${nm(tr.to)} gives`), h('dd', null, list(tr.take, tr.tc))),
       tr.to === me ? h('div', { class: 'gm-row' }, h('button', { type: 'button', class: 'btn btn-primary', onClick: () => act({ a: 'accept' }) }, 'Accept'), h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'decline' }) }, 'Decline'))
-        : tr.from === me ? h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'cancel' }) }, 'Withdraw') : h('span', { class: 'muted small' }, 'Waiting for an answer…')));
+        : tr.from === me ? h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'cancel' }) }, 'Withdraw offer') : ''));
   }
 
   if (myTurn) {
     const sq = st.board[st.pos[String(me)]];
-    const row = h('div', { class: 'gm-row wrap' });
+    const row = h('div', { class: 'pg-act' });
+    const inJail = st.jail[String(me)] != null;
     if (st.phase === 'roll') {
-      row.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg', onClick: () => act({ a: 'roll' }) }, st.jail[String(me)] != null ? 'Roll for doubles' : 'Roll the dice'));
-      if (st.jail[String(me)] != null) row.append(h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'pay_jail' }) }, 'Pay ₹50 to get out'));
+      row.append(rollButton(inJail ? 'Roll for doubles' : 'Roll the dice'));
+      if (inJail) row.append(h('button', { type: 'button', class: 'btn btn-lg', onClick: () => act({ a: 'pay_jail' }) }, 'Pay ₹50 to get out'));
     } else if (st.phase === 'buy') {
-      row.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg', onClick: () => act({ a: 'buy' }) }, `Buy ${sq.name} for ₹${sq.price}`), h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'pass' }) }, 'Skip'));
+      row.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg gm-go', onClick: () => act({ a: 'buy' }) }, `Buy ${sq.name} for ₹${sq.price}`), h('button', { type: 'button', class: 'btn btn-lg', onClick: () => act({ a: 'pass' }) }, 'Skip'));
     } else if (st.phase === 'debt') {
-      row.append(h('div', { class: 'pg-debt' }, `You owe ₹${st.debt.amount}${st.debt.to != null ? ` to ${nm(st.debt.to)}` : ''}. Sell houses or mortgage properties (tap a square), or give up.`),
-        h('button', { type: 'button', class: 'btn', onClick: () => act({ a: 'bankrupt' }) }, 'Declare bankruptcy'));
+      out.append(h('div', { class: 'pg-debt' }, `You owe ₹${st.debt.amount}${st.debt.to != null ? ` to ${nm(st.debt.to)}` : ''}. Tap your squares to sell houses or mortgage them, or give up.`));
+      row.append(cx.confirmButton('bankrupt', 'Declare bankruptcy', 'Lose everything and leave?', 'Yes, give up', () => act({ a: 'bankrupt' })));
     } else if (st.phase === 'end') {
-      row.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg', onClick: () => act({ a: 'end' }) }, 'End turn'));
+      row.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg gm-go', 'data-go': '1', onClick: () => act({ a: 'end' }) }, 'End turn'));
     }
+    if (['roll', 'end'].includes(st.phase) && !inJail && !tr && !ui.trade && g.active.length > 1) row.append(h('button', { type: 'button', class: 'btn btn-lg', onClick: () => { ui.trade = { to: null, give: [], take: [], gc: 0, tc: 0 }; repaint(); } }, 'Trade'));
     out.append(row);
-    if (['roll', 'end'].includes(st.phase) && !tr && g.active.length > 1) out.append(h('button', { type: 'button', class: 'btn', onClick: () => { ui.trade = { to: null, give: [], take: [], gc: 0, tc: 0 }; repaint(); } }, 'Offer a trade'));
-  } else if (g.status === 'playing') {
-    out.append(h('div', { class: 'muted small' }, `${nm(g.turn)} is playing…`));
-  }
+  } else if (g.status === 'playing' && me >= 0) out.append(h('div', { class: 'pg-act' }, h('div', { class: 'gm-idle' }, g.active.includes(me) ? 'Waiting for your turn' : 'You are out. Enjoy the show.')));
   if (ui.trade && myTurn) out.append(tradeForm(g, me, repaint));
 
-  const i = ui.selSq;
-  if (i != null) {
-    const sq = st.board[i];
-    const o = st.owner[i];
-    const info = h('div', { class: 'pg-info' }, h('strong', null, sq.name), h('div', { class: 'small muted' }, o != null ? `Owned by ${nm(o)}${st.mort[i] ? ' (mortgaged)' : ''}` : (sq.price ? 'Not owned' : '')));
-    if (sq.rent) info.append(h('div', { class: 'small' }, `Rent: ${sq.rent.map((r, k) => `${k === 0 ? 'plain' : k === 5 ? 'hotel' : `${k}🏠`} ${r}`).join(' · ')}`), h('div', { class: 'small muted' }, `A house costs ₹${sq.house}. Mortgage value ₹${sq.price / 2}.`));
-    else if (sq.type === 'station') info.append(h('div', { class: 'small' }, 'Rent 25 · 50 · 100 · 200 for 1–4 stations owned.'));
-    else if (sq.type === 'utility') info.append(h('div', { class: 'small' }, 'Rent 4× the dice (10× with both utilities).'));
-    if (g.status === 'playing' && o === me && myTurn && ['roll', 'end', 'debt'].includes(st.phase)) {
-      const b = (label, a) => h('button', { type: 'button', class: 'btn', onClick: () => act({ a, sq: i }) }, label);
-      const r = h('div', { class: 'gm-row wrap' });
-      if (sq.group) { r.append(b('Build', 'build'), b('Sell house', 'sell')); }
-      r.append(st.mort[i] ? b('Unmortgage', 'unmortgage') : b('Mortgage', 'mortgage'));
-      info.append(r);
-    }
-    out.append(info);
-  }
-  if (g.status === 'playing' && me >= 0) {
-    const voted = st.votes.includes(me);
-    out.append(h('button', { type: 'button', class: 'btn small', disabled: voted, title: 'When everybody agrees the richest player wins', onClick: () => act({ a: 'vote_end' }) }, voted ? `Waiting for the others (${st.votes.length}/${g.active.length})` : 'End the game (richest wins)'));
+  const mine = st.owner.map((o, i) => (o === me && me >= 0 ? i : -1)).filter((i) => i >= 0);
+  if (mine.length) {
+    out.append(h('div', { class: 'pg-mine' }, h('span', { class: 'muted small' }, 'Your properties'), h('div', null, ...mine.map((i) => h('button', { type: 'button', class: `pg-prop${st.mort[i] ? ' mort' : ''}${ui.selSq === i ? ' sel' : ''}`, onClick: () => { ui.selSq = ui.selSq === i ? null : i; repaint(); } },
+      h('i', { style: `background:${GROUP_COLORS[st.board[i].group] || '#8a98a0'}` }), st.board[i].name)))));
   }
   return out;
 }
@@ -356,46 +419,76 @@ function businessPanel(g, me, repaint) {
 const BOARD_FOR = { ludo: ludoBoard, snakes: snakesBoard, business: businessBoard };
 const PANEL_FOR = { ludo: ludoPanel, snakes: snakesPanel, business: businessPanel };
 
-function summary(g) {
+/** One bold line: whose turn it is, or who won. */
+function turnLine(g, me) {
   const label = (s) => `${g.labels[s]}${g.names[s] ? ` (${g.names[s]})` : ''}`;
   const r = g.result;
-  if (g.status === 'over' && r) return r.winner == null ? 'Game over.' : `${label(r.winner)} wins!`;
-  return '';
+  const text = g.status === 'over' ? (r && r.winner != null ? `${label(r.winner)} wins!` : 'Game over') : g.turn === me ? 'Your turn' : `${label(g.turn)} is playing`;
+  return h('div', { class: `gm-status${g.status === 'playing' && g.turn === me ? ' mine' : ''}`, role: 'status', 'aria-live': 'polite' }, text);
 }
 
-export function partyView(g, me, repaint) {
-  g.__repaint = repaint;
-  const seats = h('div', { class: 'pg-seats' }, ...g.seats.map((m, s) => {
-    const inGame = g.status === 'waiting' || g.active.includes(s);
-    return h('div', { class: `pg-seat${g.status === 'playing' && g.turn === s ? ' turn' : ''}${me === s ? ' me' : ''}${inGame ? '' : ' gone'}` },
-      h('i', { class: 'pg-dot', style: `background:${COLORS[s]}` }), h('span', { class: 'gm-seatlabel' }, g.labels[s]),
-      m ? h('strong', null, `${g.names[s] || memberName(m)}${me === s ? ' (you)' : ''}`)
-        : g.status === 'waiting' ? h('button', { type: 'button', class: 'btn', disabled: me >= 0, onClick: () => sendGame('sit', { seat: s }).then((r) => r && r.ok === false && toast(r.message || 'Could not sit down.')) }, 'Sit here') : h('span', { class: 'muted small' }, 'empty'),
-      g.wins[s] ? h('span', { class: 'muted small' }, `${g.wins[s]}★`) : '');
-  }));
-  const controls = h('div', { class: 'gm-controls' });
-  const seated = g.seats.filter(Boolean).length;
-  let status = '';
-  if (g.status === 'waiting') {
-    if (me >= 0 && g.host === me) {
-      controls.append(h('button', { type: 'button', class: 'btn btn-primary btn-lg', disabled: seated < g.min, onClick: () => sendGame('begin').then((r) => r && r.ok === false && toast(r.message || 'Could not start.')) }, seated < g.min ? `Start (needs ${g.min} players)` : 'Start the game'));
-    }
-    status = me < 0 ? 'Take a colour to join in.' : g.host === me ? `${seated} at the table. Start whenever everybody is here.` : 'Waiting for the first player to start the game.';
-    controls.append(botControls(g));
-    if (me >= 0) controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('stand') }, 'Leave seat'));
-    controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('close') }, 'Back to games'));
-    return h('div', { class: 'pg-wrap' }, h('div', { class: 'gm-status', role: 'status' }, status), seats, controls,
-      h('p', { class: 'muted small' }, g.kind === 'business' ? 'Up to six players. Buy cities, collect rent, build houses, trade, and bankrupt everyone else.' : 'Up to four players. The first person at the table starts the game.'));
+/** What a seat has to show for itself: money, the square it stands on, or tokens that are home. */
+function standing(g, s) {
+  const st = g.state;
+  if (!st || !g.active.includes(s)) return '';
+  if (g.kind === 'snakes') return h('b', { class: 'pg-amt' }, st.pos[String(s)] || 'Start');
+  if (g.kind === 'ludo') return h('b', { class: 'pg-amt' }, `${st.tokens[String(s)].filter((p) => p === 56).length}/4 home`);
+  const cash = st.cash[String(s)];
+  const now = Date.now();
+  if (biz.game === g.id) {
+    const prev = biz.cash.get(s);
+    if (prev != null && prev !== cash) biz.delta.set(s, { d: cash - prev, until: now + 1800 });
+    biz.cash.set(s, cash);
   }
-  const playing = g.status === 'playing';
-  if (playing && me >= 0 && g.active.includes(me)) controls.append(h('button', { type: 'button', class: 'btn', onClick: () => { if (window.confirm('Leave this game? Your pieces go back to the bank.')) sendGame('resign'); } }, 'Leave game'));
+  const dl = biz.delta.get(s);
+  return h('b', { class: 'pg-amt' }, `₹${cash}`, dl && dl.until > now ? h('em', { class: `pg-delta ${dl.d > 0 ? 'up' : 'down'}` }, `${dl.d > 0 ? '+' : '−'}₹${Math.abs(dl.d)}`) : '');
+}
+
+function seatStrip(g, me) {
+  const waiting = g.status === 'waiting';
+  const COLORS = colorsOf(g);
+  const shown = g.seats.map((m, s) => s).filter((s) => waiting || g.seats[s] || g.active.includes(s));
+  return h('div', { class: `pg-seats pg-players${waiting ? ' waiting' : ''}`, style: `--n:${shown.length}` }, ...shown.map((s) => {
+    const m = g.seats[s];
+    const inGame = waiting || g.active.includes(s);
+    const jailed = g.kind === 'business' && g.state?.jail?.[String(s)] != null;
+    return h('div', { class: `pg-seat${g.status === 'playing' && g.turn === s ? ' turn' : ''}${me === s ? ' me' : ''}${inGame ? '' : ' gone'}${g.status === 'over' && g.result?.winner === s ? ' won' : ''}`, style: `--c:${COLORS[s]}` },
+      h('i', { class: 'pg-dot' }),
+      h('span', { class: 'gm-who' }, m ? h('strong', null, `${g.names[s] || memberName(m)}${me === s ? ' (you)' : ''}`) : h('strong', { class: 'muted' }, waiting ? 'Empty seat' : 'Left'),
+        h('span', { class: 'gm-seatlabel' }, `${g.labels[s]}${jailed ? ', in jail' : ''}${g.wins[s] ? `, ${g.wins[s]} won` : ''}`)),
+      standing(g, s),
+      !m && waiting ? h('button', { type: 'button', class: 'btn btn-primary', hidden: me >= 0, disabled: me >= 0, onClick: () => sendGame('sit', { seat: s }).then((r) => r && r.ok === false && toast(r.message || 'Could not sit down.')) }, 'Sit here') : '',
+      waiting ? botRemove(g, s) : '');
+  }));
+}
+
+export function partyView(g, me, cx) {
+  g.__repaint = cx.paint;
+  const seated = g.seats.filter(Boolean).length;
+  const leaveSeat = () => h('button', { type: 'button', class: 'btn', onClick: () => sendGame('stand') }, 'Leave seat');
+  if (g.status === 'waiting') {
+    const host = me >= 0 && g.host === me;
+    return h('div', { class: 'pg-wait' }, h('div', { class: 'pg-waitart' }, picture(g.kind)),
+      h('div', { class: 'gm-status', role: 'status' }, me < 0 ? 'Pick a colour to join in' : host ? (seated < g.min ? 'Find someone to play with' : `${seated} players at the table`) : 'Waiting for the first player to start'),
+      seatStrip(g, me), botControls(g, 'Add a computer player'),
+      host ? h('button', { type: 'button', class: 'btn btn-primary btn-lg gm-go', disabled: seated < g.min, onClick: () => sendGame('begin').then((r) => r && r.ok === false && toast(r.message || 'Could not start.')) }, seated < g.min ? `Start (needs ${g.min} players)` : 'Start the game') : '',
+      h('div', { class: 'gm-controls' }, me >= 0 ? h('button', { type: 'button', class: 'btn', onClick: () => cx.askRoom(g) }, 'Ask in the chat') : '', me >= 0 ? leaveSeat() : '', cx.backToGames()), cx.rules(g));
+  }
+  const controls = h('div', { class: 'gm-controls' });
+  if (g.status === 'playing' && me >= 0 && g.active.includes(me)) {
+    if (g.kind === 'business') {
+      const voted = g.state.votes.includes(me);
+      controls.append(h('button', { type: 'button', class: 'btn', disabled: voted, title: 'When everybody agrees, the richest player wins', onClick: () => act({ a: 'vote_end' }) }, voted ? `Voted to end (${g.state.votes.length} of ${g.active.length})` : 'End the game'));
+    }
+    controls.append(cx.confirmButton('leave', 'Leave game', 'Leave this game for good?', 'Yes, leave', () => sendGame('resign')));
+  }
   if (g.status === 'over') {
     if (me >= 0) controls.append(h('button', { type: 'button', class: 'btn btn-primary', onClick: () => sendGame('rematch') }, 'Play again'));
-    controls.append(h('button', { type: 'button', class: 'btn', onClick: () => sendGame('close') }, 'Back to games'));
+    controls.append(cx.backToGames());
   }
-  status = g.status === 'over' ? summary(g) : g.turn === me ? 'Your turn.' : `${g.labels[g.turn]}${g.names[g.turn] ? ` (${g.names[g.turn]})` : ''} is playing.`;
-  const board = BOARD_FOR[g.kind](g, me);
-  const panel = PANEL_FOR[g.kind](g, me, repaint);
-  return h('div', { class: `pg-wrap pg-${g.kind}` }, seats,
-    h('div', { class: 'pg-main' }, h('div', { class: 'pg-boardwrap' }, board), h('div', { class: 'pg-side' }, h('div', { class: 'gm-status', role: 'status', 'aria-live': 'polite' }, status), panel, controls)));
+  const board = BOARD_FOR[g.kind](g, me, cx);
+  const won = g.status === 'over' && g.result?.winner != null && cx.ch.elapsed < 4000;
+  return h('div', { class: `gm-table party pg-is-${g.kind}` }, seatStrip(g, me),
+    h('div', { class: 'gm-boardwrap' }, board, won ? confetti(colorsOf(g)) : ''),
+    h('div', { class: 'pg-side' }, PANEL_FOR[g.kind](g, me, cx), controls, cx.rules(g)));
 }

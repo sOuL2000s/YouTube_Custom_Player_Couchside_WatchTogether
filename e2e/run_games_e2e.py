@@ -144,7 +144,9 @@ try:
     check("the series score is kept", "1 win" in A.inner_text(".gm-seat.me"))
     A.click("text=Rematch")
     check("rematch swaps sides", wait(lambda: A.locator(".gm-seat.me .gm-seatlabel").inner_text().upper() == "O"))
-    A.click("text=Resign")
+    A.click(".gm-controls button:has-text('Resign')")
+    check("resigning asks first", A.locator("text=Yes, resign").count() == 1 and "to move" in B.inner_text(".gm-status") or "Your turn" in B.inner_text(".gm-status"))
+    A.click("text=Yes, resign")
     check("resigning ends the game for everybody", wait(lambda: "resignation" in B.inner_text(".gm-status")))
     A.click("text=Back to games")
     check("back to the lobby for the whole room", wait(lambda: B.locator("#games .gm-cards").count() >= 1))
@@ -157,13 +159,17 @@ try:
     B.click(".gm-seat:has-text('Black') >> text=Sit here") if B.locator(".gm-seat:has-text('Black') >> text=Sit here").count() else None
     check("Bob sits as Black and sees the board from Black's side", wait(lambda: B.locator(".gm-seat.me .gm-seatlabel").inner_text().lower() == "black") and B.locator(".gm-sq").first.get_attribute("aria-label").startswith("h1"))
     sq = lambda pg, n: pg.locator(f".gm-sq[aria-label^='{n}']")
+    check("every square of the board is the same size", A.evaluate("(() => { const s = [...document.querySelectorAll('.gm-sq')].map(x => x.getBoundingClientRect()); const m = (k) => Math.max(...s.map(r => r[k])) - Math.min(...s.map(r => r[k])); return m('width') < 1 && m('height') < 1; })()"))
     sq(A, "e2").click()
     check("selecting e2 shows its destinations", wait(lambda: A.locator(".gm-sq.dest").count() == 2))
     sq(A, "e5").click() if False else None
     sq(A, "e4").click()
     check("the move shows up for Bob", wait(lambda: sq(B, "e4").locator(".pc").count() == 1 and sq(B, "e2").locator(".pc").count() == 0))
     check("it is now Bob's turn", wait(lambda: "Your turn" in B.inner_text(".gm-status")))
-    sq(B, "a7").click(); sq(B, "a5").click()
+    a, b = sq(B, "a7").bounding_box(), sq(B, "a5").bounding_box()          # this one is dragged, not tapped
+    B.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); B.mouse.down()
+    B.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6); B.mouse.up()
+    check("a piece can be dragged to its square", wait(lambda: sq(A, "a5").locator(".pc").count() == 1) and B.locator(".gm-ghost").count() == 0)
     wait(lambda: "Your turn" in A.inner_text(".gm-status"))
     check("illegal clicks do nothing (rook cannot jump)", (sq(A, "a1").click(), sq(A, "a5").click(), True)[2] and A.locator(".gm-sq.dest").count() == 0)
     # fool's mate style quick finish: 1. e4 a5 2. Qh5 a4 3. Qxf7# ... black king is not mated by that, so play the scholar's mate line
@@ -209,6 +215,30 @@ try:
     check("https links in chat are clickable", wait(lambda: A.locator(".chat-text a.chat-link[href='https://example.com/path?a=1']").count() >= 1))
     check("markup and javascript: text stay inert", A.locator(".chat-text b").count() == 0 and A.locator(".chat-text a[href^='javascript']").count() == 0)
     check("chat links open in a new tab without referrer", "noopener" in (A.locator(".chat-text a.chat-link").first.get_attribute("rel") or ""))
+
+    # ------------------------------------------------------------ every board on every screen
+    print("Responsive")
+    wait(lambda: A.locator("#roomDrawer .chat-form").count() >= 1)
+    mod(A, "games", "m.openGames()")
+    A.click("text=Back to games")
+    def fits(label):
+        for w, h in ((320, 568), (360, 640), (390, 844), (768, 1024), (667, 375), (844, 390), (1366, 768), (1920, 1080)):
+            A.set_viewport_size({"width": w, "height": h}); time.sleep(0.25)
+            r = A.evaluate("""() => { const b = document.querySelector('.gm-body'), w = document.querySelector('.gm-boardwrap'); const r = w && w.getBoundingClientRect(), d = document.querySelector('#callDock .dock-row').getBoundingClientRect();
+              const hit = r && !(r.right <= d.left || r.left >= d.right || r.bottom <= d.top || r.top >= d.bottom);
+              return { side: b.scrollWidth <= b.clientWidth, board: !r || (r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && !hit), dock: d.left >= 0 && d.right <= innerWidth + 1 && document.querySelector('#callDock .dock-row').scrollWidth <= document.querySelector('#callDock .dock-row').clientWidth + 1 }; }""")
+            check(f"{label} fits {w}x{h}", all(r.values()), r)
+    wait(lambda: A.locator(".gm-lobby").count() == 1); fits("lobby")
+    for title in ("Chess", "Connect Four", "Tic-Tac-Toe", "Reversi", "Checkers", "Dots and Boxes", "Ludo", "Snakes and Ladders", "Business"):
+        A.set_viewport_size({"width": 1366, "height": 800})
+        A.click(f"#games .gm-card:has-text('{title}')")
+        wait(lambda: A.locator(".gm-levels").count() == 1)
+        A.click(".gm-levels button:has-text('Easy')")
+        if title in ("Ludo", "Snakes and Ladders", "Business"): A.click("button:has-text('Start the game')")
+        wait(lambda: A.locator(".gm-status.mine").count() == 1 or A.locator(".gm-boardwrap").count() == 1)
+        fits(title)
+        mod(A, "room", "m.sendGame('resign')"); wait(lambda: A.locator("text=Back to games").count() == 1)
+        A.click("text=Back to games"); wait(lambda: A.locator(".gm-lobby").count() == 1)
 
     for pg in (A, B, C):
         errs = [e for e in pg.errors if "ERR_CONNECTION" not in e and "EventSource" not in e and "ERR_FAILED" not in e]

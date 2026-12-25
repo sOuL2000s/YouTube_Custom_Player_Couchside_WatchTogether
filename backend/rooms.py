@@ -45,6 +45,7 @@ import urllib.parse
 
 import games as games_mod
 import bots as bots_mod
+import words as words_mod
 import traceback
 import links as links_mod
 import voice as voice_mod
@@ -288,6 +289,8 @@ class Room:
         self.board_points = 0
         self.game = None                  # GameSession (see games.py) or None
         self._bot_timer = None            # pending bot move, see _schedule_bots
+        self._game_timer = None           # end of a round in the party games, see _schedule_clock
+        self.words = words_mod.Picker()   # remembers which words this room has had
 
     # ------------------------------------------------------------ helpers --
     def position(self, at_ms=None):
@@ -315,7 +318,7 @@ class Room:
             "code": self.code, "you": mid, **self.members_payload(),
             "state": self.public_state(), "queue": list(self.queue),
             "chat": self.chat[-CHAT_SNAPSHOT:], "now": now_ms(), "board": list(self.board),
-            "game": self.game_public(),
+            "game": self.game_public(mid, full=True),
         }
 
     def broadcast(self, event, data):
@@ -731,18 +734,67 @@ class Room:
         raise RoomError(400, "bad_draw", "Unknown drawing operation.")
 
     # ----------------------------------------------------------------- games --
-    def game_public(self):
+    def game_public(self, mid=None, full=False, ask=None):
+        """The game as `mid` may see it (party games have secrets; board games look the same for everybody)."""
         if self.game is None:
             return None
         names = {x.mid: x.name for x in self.members.values()}
         for s in self.game.seats:
             if bots_mod.is_bot(s):
                 names[s] = bots_mod.display_name(s)
+        if getattr(self.game, "social", False):
+            self.game.nick = names
+            return self.game.view(mid, full, ask)
         return self.game.public(names)
 
     def _game_push(self):
-        self.broadcast("game", {"game": self.game_public()})
+        if getattr(self.game, "social", False):
+            for mid in list(self.members):
+                self.send_to(mid, "game", {"game": self.game_public(mid)})
+        else:
+            self.broadcast("game", {"game": self.game_public()})
         self._schedule_bots()
+        self._schedule_clock()
+
+    def _schedule_clock(self):
+        """Wake up when the running party game wants to do something by itself (time is up, a letter to show)."""
+        if self._game_timer is not None:
+            self._game_timer.cancel()
+            self._game_timer = None
+        due = self.game.due() if getattr(self.game, "social", False) else None
+        if due is None:
+            return
+        t = threading.Timer(max(0.02, due - time.time() + 0.02), self._clock_tick, (self.game,))
+        t.daemon = True
+        self._game_timer = t
+        t.start()
+
+    def _clock_tick(self, g):
+        with self.lock:
+            if self.game is not g:                          # that game is gone
+                return
+            try:
+                changed = g.tick()
+            except Exception:
+                traceback.print_exc()
+                changed = False
+            if changed:
+                self._game_push()
+            else:
+                self._schedule_clock()
+
+    def _ev_gdraw(self, m, ev):
+        """A piece of the drawing in Draw and Guess, passed on to everybody else at once."""
+        g = self.game
+        ops = ev.get("ops")
+        if not hasattr(g, "draw") or not isinstance(ops, list) or len(ops) > 60:
+            return {"ok": False}
+        out = [r for r in (g.draw(m.mid, o) for o in ops if isinstance(o, dict)) if r]
+        if out:
+            for mid in self.members:
+                if mid != m.mid:
+                    self.send_to(mid, "gdraw", {"ops": out})
+        return {"ok": bool(out)}
 
     def _schedule_bots(self):
         """Arm one timer for the next bot move while a game with bots is running."""
@@ -752,7 +804,7 @@ class Room:
         g = self.game
         if g is None or not any(bots_mod.is_bot(s) for s in g.seats) or g.status() != "playing":
             return
-        t = threading.Timer(bots_mod.delay(), self._bot_tick)
+        t = threading.Timer(bots_mod.delay() + (g.bot_pause() if hasattr(g, "bot_pause") else 0), self._bot_tick)
         t.daemon = True
         self._bot_timer = t
         t.start()
@@ -789,25 +841,34 @@ class Room:
     def _ev_game(self, m, ev):
         op = ev.get("op")
         g = self.game
+        if getattr(g, "social", False):
+            g.nick = {x.mid: x.name for x in self.members.values()} | {s: bots_mod.display_name(s) for s in g.seats if bots_mod.is_bot(s)}
         try:
             if op == "start":
                 kind = ev.get("kind")
-                if kind not in games_mod.KINDS and kind not in games_mod.PARTY_KINDS:
+                if not isinstance(kind, str) or kind not in games_mod.TITLES:
                     raise games_mod.GameError("bad_game", "Unknown game.")
                 if g is not None and g.status() == "playing" and g.seat_of(m.mid) is None:
                     raise games_mod.GameError("busy", "A game is in progress. Wait until it ends.")
-                self.game = games_mod.new_session(kind)
+                self.game = games_mod.new_session(kind, self.words)
                 self.game.sit(m.mid, 0)
                 self.notice(f"{m.name} started {games_mod.TITLES[kind]}")
             elif g is None:
                 raise games_mod.GameError("no_game", "There is no game.")
             elif op == "sit":
                 seat = ev.get("seat")
-                g.sit(m.mid, seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 6 else None)
+                g.sit(m.mid, seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 12 else None)
             elif op == "begin":
                 if not hasattr(g, "begin"):
                     raise games_mod.GameError("illegal", "This game starts by itself.")
                 g.begin(m.mid)
+            elif op == "options":
+                if not hasattr(g, "options"):
+                    raise games_mod.GameError("illegal", "This game has no options.")
+                g.options(m.mid, ev.get("options"))
+            elif op == "peek":                              # drawings are only sent when somebody asks for them
+                ask = ev.get("book")
+                return {"ok": True, "game": self.game_public(m.mid, full=True, ask=ask)}
             elif op == "stand":
                 if g.status() == "playing" and g.seat_of(m.mid) is not None:
                     raise games_mod.GameError("illegal", "Resign first if you want to leave the game.")
@@ -819,7 +880,7 @@ class Room:
                 if level not in bots_mod.LEVELS:
                     raise games_mod.GameError("bad_level", "Unknown bot level.")
                 seat = ev.get("seat")
-                g.sit(bots_mod.make_id(level), seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 6 else None)
+                g.sit(bots_mod.make_id(level), seat if isinstance(seat, int) and not isinstance(seat, bool) and 0 <= seat < 12 else None)
             elif op == "bot_remove":
                 if g.status() == "playing":
                     raise games_mod.GameError("busy", "A game is in progress.")
@@ -846,9 +907,9 @@ class Room:
             else:
                 raise RoomError(400, "bad_game_op", "Unknown game operation.")
         except games_mod.GameError as e:
-            return {"ok": False, "error": e.code, "message": e.message, "game": self.game_public()}
+            return {"ok": False, "error": e.code, "message": e.message, "game": self.game_public(m.mid)}
         self._game_push()
-        return {"ok": True, "game": self.game_public()}
+        return {"ok": True, "game": self.game_public(m.mid)}
 
     def _ev_sync(self, m, ev):
         return {"ok": True, **self.snapshot(m.mid)}
@@ -861,10 +922,10 @@ _EVENTS = {
     "queue_move": Room._ev_queue_move, "queue_clear": Room._ev_queue_clear, "queue_unplay": Room._ev_queue_unplay,
     "chat": Room._ev_chat, "rename": Room._ev_rename, "host": Room._ev_host, "lock": Room._ev_lock,
     "sync": Room._ev_sync,
-    "game": Room._ev_game, "media": Room._ev_media, "rtc": Room._ev_rtc, "react": Room._ev_react, "draw": Room._ev_draw,
+    "game": Room._ev_game, "gdraw": Room._ev_gdraw, "media": Room._ev_media, "rtc": Room._ev_rtc, "react": Room._ev_react, "draw": Room._ev_draw,
 }
 # per-event flood buckets: (bucket name, events per second). Signalling and drawing are legitimately bursty.
-_BUCKETS = {"game": ("game", 12), "rtc": ("rtc", 400), "draw": ("draw", 200), "react": ("react", 10)}
+_BUCKETS = {"game": ("game", 12), "gdraw": ("gdraw", 60), "rtc": ("rtc", 400), "draw": ("draw", 200), "react": ("react", 10)}
 
 
 # --------------------------------------------------------------------------- #
