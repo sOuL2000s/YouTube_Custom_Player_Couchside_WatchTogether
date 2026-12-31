@@ -41,7 +41,7 @@ dependencies:
   path_provider: ^2.1.6
   google_sign_in: ^7.2.0
   file_picker: ^13.6.3
-  permission_handler: ^13.0.2
+  permission_handler: ^12.0.1 # 13.x needs Android Gradle Plugin 9, which the WebView plugin cannot build with
 
 dev_dependencies:
   flutter_test:
