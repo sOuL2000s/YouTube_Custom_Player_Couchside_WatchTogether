@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FutureTimeout
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -177,6 +178,10 @@ class Provider:
     def parse(self, body, base):
         raise NotImplementedError
 
+    def fetch(self, base, query, video_only, timeout):
+        """-> results from one mirror. Catalogue sources that need several requests override this."""
+        return self.parse(_get(self.request_url(base, query, video_only), timeout=timeout), base)
+
     def resolve(self, ref, base):
         """Detail page -> magnet (only for providers whose results carry ``detail``)."""
         raise SearchError("unsupported", "This source has no detail page to read.")
@@ -185,7 +190,7 @@ class Provider:
 class PirateBay(Provider):
     """The Pirate Bay's public JSON API (apibay)."""
     name, label = "tpb", "The Pirate Bay"
-    mirrors = ["https://apibay.org"]
+    mirrors = ["https://apibay.org", "https://tpb.run", "https://pbproxy.pages.dev", "https://piratebay-proxy.pages.dev", "https://tpb.bounc.me", "https://proxy.pastr.link", "https://thepiratebay.gitly.pro", "https://tpbparty.bounc.me", "https://tpb.prxy.click"]
 
     def request_url(self, base, query, video_only):
         return f"{base}/q.php?q={urllib.parse.quote(query)}&cat={'200' if video_only else '0'}"
@@ -288,7 +293,7 @@ class Archive(Provider):
 class Leet(Provider):
     """1337x: HTML search page; the magnet link lives on each torrent's own page (resolved on demand)."""
     name, label = "1337x", "1337x"
-    mirrors = ["https://1337x.to", "https://1337xx.to", "https://1337x.st", "https://x1337x.ws", "https://x1337x.eu"]
+    mirrors = ["https://1337x.to", "https://1337xx.to", "https://1337x.st", "https://x1337x.ws", "https://x1337x.eu", "https://1337x.tw", "https://1337xxx.to", "https://1337xto.to", "https://1337x.pro"]
     ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
     LINK = re.compile(r'<a href="(/torrent/\d+/[^"/]+/)"[^>]*>(.*?)</a>', re.S | re.I)
 
@@ -325,7 +330,142 @@ class Leet(Provider):
         return html_mod.unescape(m.group(1))
 
 
-PROVIDERS = [PirateBay(), YTS(), Nyaa(), Leet(), Archive()]
+# --------------------------------------------------------------------------- #
+#  catalogue sources: no search API, so the official list is read, cached and matched here
+# --------------------------------------------------------------------------- #
+_catalogue = {}                 # url -> (fetched_at, body)
+CATALOGUE_TTL = 6 * 3600
+
+
+def cached_get(url, timeout, **kw):
+    """Like the plain fetch, but kept for some hours; a stale copy is served when the site stops answering."""
+    hit = _catalogue.get(url)
+    if hit and time.time() - hit[0] < CATALOGUE_TTL:
+        return hit[1]
+    try:
+        body = _get(url, timeout=timeout, **kw)
+    except SearchError:
+        if hit:
+            return hit[1]
+        raise
+    _catalogue[url] = (time.time(), body)
+    return body
+
+
+def matches(query, title):
+    low = title.lower()
+    return all(word in low for word in query.lower().split())
+
+
+class ArchLinux(Provider):
+    """Official Arch Linux installation images (release list with info-hashes)."""
+    name, label = "arch", "Arch Linux"
+    mirrors = ["https://archlinux.org"]
+
+    def fetch(self, base, query, video_only, timeout):
+        if video_only:
+            return []
+        try:
+            rows = json.loads(cached_get(f"{base}/releng/releases/json/", timeout))["releases"]
+        except (ValueError, KeyError, TypeError):
+            _catalogue.clear()
+            raise SearchError("bad_response", "not the release list")
+        out = []
+        for r in rows:
+            t = r.get("torrent") or {}
+            title = f"Arch Linux {r.get('version')} (official ISO)"
+            if r.get("available") and t.get("info_hash") and matches(query, title):
+                out.append(result(self.name, title, info_hash=t["info_hash"], size=_int(t.get("file_length")),
+                                  torrent_url=urllib.parse.urljoin(base, r.get("torrent_url") or "") if r.get("torrent_url") else None,
+                                  category="Linux"))
+        return out[:5]
+
+
+class Ubuntu(Provider):
+    """Official Ubuntu images: the newest releases' .torrent files."""
+    name, label = "ubuntu", "Ubuntu"
+    mirrors = ["https://releases.ubuntu.com"]
+
+    def fetch(self, base, query, video_only, timeout):
+        if video_only or "ubuntu".find(query.lower().split()[0]) != 0:
+            return []
+        index = cached_get(f"{base}/", timeout)
+        versions = sorted(set(re.findall(r'href="(\d\d\.\d\d(?:\.\d+)*)/"', index)),
+                          key=lambda v: [int(x) for x in v.split(".")], reverse=True)
+        if not versions:
+            raise SearchError("bad_response", "no releases listed")
+        out, seen = [], set()
+        for v in versions[:3]:
+            page = cached_get(f"{base}/{v}/", timeout)
+            for name in re.findall(r'href="([\w.\-]+\.iso)\.torrent"', page):
+                if name in seen or not matches(query, name):
+                    continue
+                seen.add(name)
+                out.append(result(self.name, name, torrent_url=f"{base}/{v}/{name}.torrent", category="Linux"))
+        return out
+
+
+class AcademicTorrents(Provider):
+    """Datasets, papers and course videos shared by researchers (the site's public XML catalogue)."""
+    name, label = "academic", "Academic Torrents"
+    mirrors = ["https://academictorrents.com"]
+
+    def fetch(self, base, query, video_only, timeout):
+        if video_only:
+            return []
+        url = f"{base}/database.xml"
+        body = cached_get(url, timeout, max_bytes=12_000_000)
+        try:
+            root = ET.fromstring(body.encode("utf-8"))
+        except ET.ParseError:
+            _catalogue.pop(url, None)
+            raise SearchError("bad_response", "not XML")
+        out = []
+        for it in root.iter("item"):
+            title = (it.findtext("title") or "").strip()
+            h = (it.findtext("infohash") or "").strip()
+            if HEX40.match(h) and matches(query, title):
+                out.append(result(self.name, title, info_hash=h, size=_int(it.findtext("size")),
+                                  torrent_url=f"{base}/download/{h}.torrent", category=it.findtext("category") or ""))
+                if len(out) >= 40:
+                    break
+        return out
+
+
+class PublicDomain(Provider):
+    """publicdomaintorrents: old films presented as public domain."""
+    name, label = "pdt", "Public Domain Torrents"
+    mirrors = ["https://www.publicdomaintorrents.info", "https://www.publicdomaintorrents.com"]
+    MOVIE = re.compile(r"""href=["']?[^"'>\s]*nshowmovie\.html\?movieid=(\d+)["']?[^>]*>(.*?)</a>""", re.S | re.I)
+    FILE = re.compile(r"""https?://www\.publicdomaintorrents\.(?:com|info)/bt/btdownload\.php\?type=torrent&(?:amp;)?file=[^"'<>\s]+\.torrent""", re.I)
+
+    def fetch(self, base, query, video_only, timeout):
+        listing = cached_get(f"{base}/nshowcat.html?category=ALL", timeout)
+        movies = {}
+        for mid, text in self.MOVIE.findall(listing):
+            title = html_mod.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+            if title and matches(query, title):
+                movies.setdefault(mid, title)
+        if not movies and not self.MOVIE.search(listing):
+            raise SearchError("bad_response", "no films listed")
+
+        def files(item):
+            mid, title = item
+            try:
+                page = cached_get(f"{base}/nshowmovie.html?movieid={mid}", timeout)
+            except SearchError:
+                return []
+            found = []
+            for url in dict.fromkeys(html_mod.unescape(u) for u in self.FILE.findall(page)):
+                name = urllib.parse.unquote(url.split("file=", 1)[1])[:-len(".torrent")]
+                found.append(result(self.name, f"{title} ({name})", torrent_url=url, category="Movies"))
+            return found
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return [r for group in pool.map(files, list(movies.items())[:6]) for r in group]
+
+
+PROVIDERS = [PirateBay(), YTS(), Nyaa(), Leet(), Archive(), PublicDomain(), ArchLinux(), Ubuntu(), AcademicTorrents()]
 BY_NAME = {p.name: p for p in PROVIDERS}
 
 
@@ -365,8 +505,7 @@ def search_one(p, query, video_only=True, timeout=9):
     last = None
     for base in _ordered_mirrors(p, extra=_extra_mirrors(p)):
         try:
-            body = _get(p.request_url(base, query, video_only), timeout=timeout)
-            items = p.parse(body, base)
+            items = p.fetch(base, query, video_only, timeout)
             _mark(p, base, True)
             for it in items:
                 it["mirror"] = base
@@ -402,9 +541,10 @@ def search(query, sources=None, video_only=True, timeout=9):
         raise SearchError("short_query", "Type at least two characters.")
     chosen = [BY_NAME[s] for s in (sources or []) if s in BY_NAME] or PROVIDERS
     merged, status = {}, []
-    with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
-        futs = {pool.submit(search_one, p, query, video_only, timeout): p for p in chosen}
-        for fut in as_completed(futs):
+    pool = ThreadPoolExecutor(max_workers=len(chosen))
+    futs = {pool.submit(search_one, p, query, video_only, timeout): p for p in chosen}
+    try:
+        for fut in as_completed(futs, timeout=timeout * 2):
             items, st = fut.result()
             status.append(st)
             for it in items:
@@ -412,6 +552,12 @@ def search(query, sources=None, video_only=True, timeout=9):
                 have = merged.get(key)
                 if not have or it["seeders"] > have["seeders"]:
                     merged[key] = it
+    except FutureTimeout:
+        answered = {s["source"] for s in status}
+        status.extend({"source": p.name, "label": p.label, "ok": False, "count": 0, "error": "took too long",
+                       "code": "timeout", "ms": int(timeout * 2000)} for p in chosen if p.name not in answered)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     results = sorted(merged.values(), key=lambda r: (r["seeders"], r["size"]), reverse=True)
     order = {p.name: i for i, p in enumerate(PROVIDERS)}
     status.sort(key=lambda s: order.get(s["source"], 99))

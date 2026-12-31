@@ -113,6 +113,9 @@ Saving YouTube videos / songs to your device was removed: YouTube blocks datacen
 - **Torrents survive reloads and restarts.** Each torrent's list, progress and files are kept by your browser (or in the folder you chose), so a reload, a closed tab or a server restart changes nothing: the torrent is still there, complete, and plays offline.
 - **Backup & restore** (sidebar footer) saves history, saved items, playlists, queue, positions and settings to one JSON file and loads it back on any device. The browser is also asked to keep this data (persistent storage).
 
+### Extra legal torrent sources
+Search also covers **Public Domain Torrents** (films; .info with .com as fallback), **Arch Linux** and **Ubuntu** official images and **Academic Torrents** (datasets, course videos). Linux images and academic items appear only when non-video results are included. Their lists are cached for six hours and an older copy is used if the site stops answering. A source that takes too long is marked and left behind instead of delaying the results.
+
 ## Torrents: two engines with automatic fallback
 Every torrent is tried on the engines in this order, and the next one takes over when the first cannot open it or finds no peers in time:
 1. **The server engine** (`backend/torrent_server.py`, libtorrent). It joins the normal BitTorrent swarm (a browser cannot), downloads in playback order and streams over HTTP with seeking; formats a browser cannot play go through ffmpeg. It is on whenever `libtorrent` is installed (the Render build installs it from `requirements-optional.txt`) and `TORRENT_ENGINE` is not `off`. Limits: `TORRENT_MAX_GB`, `TORRENT_MAX_ACTIVE`, `TORRENT_IDLE_HOURS`; protect it with `TORRENT_KEY`. Render's free disk is small and temporary, so keep the limits low there.

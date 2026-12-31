@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from torrent_search import TRACKERS
 
 try:
     import libtorrent as lt
@@ -127,6 +128,20 @@ def safe_public_url(url):
     return url
 
 
+def add_public_trackers(handle):
+    """More places to ask for peers. Private torrents are left alone: their trackers must be the only ones."""
+    try:
+        info = handle.torrent_file()
+        if info is not None and info.priv():
+            return
+        have = {t["url"] for t in handle.trackers()}
+        for url in TRACKERS:
+            if url.startswith(("udp://", "https://")) and url not in have:
+                handle.add_tracker({"url": url})
+    except Exception:  # a tracker is only a bonus
+        pass
+
+
 class Entry:
     def __init__(self, ih, handle, magnet=None):
         self.ih = ih
@@ -166,7 +181,10 @@ class TorrentEngine:
                     "enable_dht": True, "enable_lsd": True, "enable_upnp": True, "enable_natpmp": True,
                     "dht_bootstrap_nodes": "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
                     "user_agent": "Couchside/3.0", "announce_to_all_trackers": True, "announce_to_all_tiers": True,
-                    "min_reconnect_time": 2, "max_failcount": 30, "connections_limit": 400, "active_downloads": self.max_active, "active_seeds": self.max_active,
+                    "min_reconnect_time": 2, "max_failcount": 30,
+                    # find and use peers sooner (libtorrent's defaults are 30 / 30 / 15 s / 500)
+                    "connection_speed": 100, "torrent_connect_boost": 80, "peer_connect_timeout": 7,
+                    "max_out_request_queue": 1500, "connections_limit": 400, "active_downloads": self.max_active, "active_seeds": self.max_active,
                     "active_limit": self.max_active * 2,
                     "download_rate_limit": int(os.environ.get("TORRENT_DOWN_KBPS", "0")) * 1000,
                     "upload_rate_limit": int(os.environ.get("TORRENT_UP_KBPS", "0")) * 1000,
@@ -310,6 +328,7 @@ class TorrentEngine:
             params.storage_mode = lt.storage_mode_t.storage_mode_sparse
             params.flags |= lt.torrent_flags.sequential_download | lt.torrent_flags.default_dont_download   # nothing downloads until a file is wanted
             handle = ses.add_torrent(params)
+            add_public_trackers(handle)
             for host, port in peer_hints(magnet):
                 try:
                     handle.connect_peer((host, port))

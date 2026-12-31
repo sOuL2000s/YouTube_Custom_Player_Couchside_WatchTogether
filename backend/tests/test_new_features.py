@@ -318,7 +318,7 @@ class TorrentSearchTests(unittest.TestCase):
         r = ts.search("movie")
         seeds = [x["seeders"] for x in r["results"]]
         self.assertEqual(seeds, sorted(seeds, reverse=True))
-        self.assertEqual({s["source"] for s in r["sources"] if s["ok"]}, {"tpb", "yts", "nyaa", "1337x", "archive"})
+        self.assertEqual({s["source"] for s in r["sources"] if s["ok"]}, {"tpb", "yts", "nyaa", "1337x", "archive", "arch", "ubuntu", "academic"})
         self.assertTrue(all(x["magnet"] or x["detail"] or x["torrent_url"] for x in r["results"]))
 
     def test_one_broken_source_does_not_break_the_search(self):
@@ -368,7 +368,7 @@ class TorrentApiTests(unittest.TestCase):
 
     def test_status_route(self):
         r = server.ROUTES["/api/torrent/status"]({})
-        self.assertEqual({s["source"] for s in r["sources"]}, {"tpb", "yts", "nyaa", "1337x", "archive"})
+        self.assertEqual({s["source"] for s in r["sources"]}, {"tpb", "yts", "nyaa", "1337x", "archive", "pdt", "arch", "ubuntu", "academic"})
         self.assertTrue(r["trackers"] and all(t.startswith("wss://") for t in r["trackers"]))
         self.assertIs(r["server_storage"], False)
         self.assertTrue(all(u.startswith("stun") for u in r["stun"]))
