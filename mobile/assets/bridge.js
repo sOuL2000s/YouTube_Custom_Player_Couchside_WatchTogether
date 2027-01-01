@@ -87,6 +87,44 @@
     }
   }, true);
 
+  // Android's WebView has no media session, so this one forwards the website's title, artwork, position and
+  // buttons to the app's media notification (which also drives the lock screen and headset buttons).
+  // iOS is left alone: WebKit shows its own Now Playing controls there.
+  if (/Android/i.test(navigator.userAgent)) {
+    const handlers = {};
+    let metadata = null, playbackState = 'none', position = null, queued = false, sent = '';
+    const push = () => {
+      if (queued) return;
+      queued = true;
+      setTimeout(() => {
+        queued = false;
+        if (!window.flutter_inappwebview?.callHandler) return;
+        const art = metadata?.artwork?.length ? metadata.artwork[metadata.artwork.length - 1].src : '';
+        const data = {
+          title: metadata?.title || '', artist: metadata?.artist || '', album: metadata?.album || '',
+          art: art ? new URL(art, location.href).href : '',
+          state: playbackState, position: position?.position ?? 0, duration: position?.duration ?? 0,
+          rate: position?.playbackRate ?? 1, actions: Object.keys(handlers).sort(),
+        };
+        const key = JSON.stringify(data);
+        if (key === sent) return;
+        sent = key;
+        call('media', data);
+      }, 50);
+    };
+    window.MediaMetadata = window.MediaMetadata || class { constructor(init = {}) { Object.assign(this, init); } };
+    const session = {
+      get metadata() { return metadata; },
+      set metadata(v) { metadata = v; if (!v) position = null; push(); },
+      get playbackState() { return playbackState; },
+      set playbackState(v) { playbackState = v; push(); },
+      setActionHandler(name, fn) { if (fn) handlers[name] = fn; else delete handlers[name]; if (playbackState !== 'none') push(); },
+      setPositionState(v) { position = v || null; if (playbackState !== 'none') push(); },
+    };
+    Object.defineProperty(navigator, 'mediaSession', { configurable: true, get: () => session });
+    window.__couchsideMedia = (action, seekTime) => handlers[action]?.({ action, seekTime });
+  }
+
   // "Check for updates", next to "Backup & restore" in the website's own menu.
   function addMenu() {
     const style = document.createElement('style');

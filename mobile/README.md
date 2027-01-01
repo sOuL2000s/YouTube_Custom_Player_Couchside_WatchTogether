@@ -1,6 +1,10 @@
 # Couchside for Android and iOS
 
 A Flutter app that shows the live Couchside website, so a website redeploy updates the app too.
+**Updates:** the app checks GitHub releases when it opens or comes back, downloads inside the app and opens the
+installer. Android asks for confirmation (and, once, to allow installs from Couchside). iOS cannot install on its own:
+the downloaded `.ipa` is handed to AltStore through the share sheet. Updates need every build signed with the same key.
+
 Native code covers what a phone WebView lacks: Google sign-in, saving files, sharing, external links, camera and
 microphone permission, fullscreen rotation and **Check for updates** (in the menu, next to *Backup & restore*).
 
@@ -30,7 +34,12 @@ re-signed every 7 days). TestFlight or the App Store need a paid Apple Developer
 
 ## Differences from the website in a browser
 - Screen sharing is not available (the website also hides it on phones).
-- Picture-in-picture, lock-screen media controls and staying alive for long in the background are weaker than in the
-  installed web app, especially on Android.
+- Picture-in-picture is weaker than in the installed web app.
+- **Background play (Android):** a media service keeps the app alive and shows notification, lock-screen and headset
+  controls. YouTube pauses its own player when hidden and the website presses play again, so expect a short gap, and
+  it may not resume on every phone. If playback stops after a while, set the app's battery use to *Unrestricted*.
+- **Background play (iOS):** torrent and direct audio/video can continue with Lock Screen controls; iOS suspends the
+  YouTube player, so YouTube songs stop.
+- YouTube's terms do not allow background play of its embedded player: do not publish this app on an app store.
 - Invite links open in the browser; paste the link or room code in the app to join there.
 - The app keeps its own history and settings. Move them with *Backup & restore*.

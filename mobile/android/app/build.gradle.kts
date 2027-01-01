@@ -49,6 +49,10 @@ android {
     }
 }
 
+dependencies {
+    implementation("androidx.core:core:1.17.0") // FileProvider, for in-app updates
+}
+
 flutter {
     source = "../.."
 }

@@ -42,6 +42,7 @@ dependencies:
   google_sign_in: ^7.2.0
   file_picker: ^13.6.3
   permission_handler: ^12.0.1 # 13.x needs Android Gradle Plugin 9, which the WebView plugin cannot build with
+  audio_service: ^0.18.19
 
 dev_dependencies:
   flutter_test:
@@ -54,6 +55,7 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.7
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -67,6 +69,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/bridge.js
+    - assets/splash.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -106,3 +109,12 @@ flutter_launcher_icons:
   image_path: assets/icon.png
   adaptive_icon_background: "#0f0f0f"
   adaptive_icon_foreground: assets/icon-maskable.png
+
+flutter_native_splash:
+  color: "#0f0f0f"
+  image: assets/splash.png
+  android_12:
+    color: "#0f0f0f"
+    image: assets/icon-maskable.png
+    icon_background_color: "#0f0f0f"
+  web: false

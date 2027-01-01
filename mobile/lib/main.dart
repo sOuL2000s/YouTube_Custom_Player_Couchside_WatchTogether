@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -11,31 +12,35 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'config.dart';
 import 'google_auth.dart';
+import 'media.dart';
 import 'saver.dart';
 import 'updates.dart';
 
 const _background = Color(0xFF0F0F0F);
+const _app = MethodChannel('couchside/app');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final bridge = await rootBundle.loadString('assets/bridge.js');
+  final media = await SiteMedia.start();
   runApp(MaterialApp(
     title: 'Couchside',
     debugShowCheckedModeBanner: false,
     theme: ThemeData.dark(useMaterial3: true).copyWith(scaffoldBackgroundColor: _background),
-    home: SitePage(bridge: bridge),
+    home: SitePage(bridge: bridge, media: media),
   ));
 }
 
 class SitePage extends StatefulWidget {
-  const SitePage({super.key, required this.bridge});
+  const SitePage({super.key, required this.bridge, this.media});
   final String bridge;
+  final SiteMedia? media;
 
   @override
   State<SitePage> createState() => _SitePageState();
 }
 
-class _SitePageState extends State<SitePage> {
+class _SitePageState extends State<SitePage> with WidgetsBindingObserver {
   final _site = Uri.parse(siteUrl);
   final _nonce = List.generate(24, (_) => Random.secure().nextInt(36).toRadixString(36)).join();
   final _google = GoogleAuth();
@@ -44,6 +49,33 @@ class _SitePageState extends State<SitePage> {
   var _failed = false;
   var _loading = true;
   var _fullscreen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Tell people about a new version, a few seconds after opening so it does not cover the splash.
+    Future.delayed(const Duration(seconds: 5), _lookForUpdate);
+    widget.media?.onAction = (action, seekTime) => _web?.evaluateJavascript(
+        source: 'window.__couchsideMedia && window.__couchsideMedia(${jsonEncode(action)}, ${jsonEncode(seekTime)})');
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.media?.onAction = null;
+    widget.media?.clear();
+    super.dispose();
+  }
+
+  void _lookForUpdate() {
+    if (mounted && !_fullscreen) checkForUpdate(context, quiet: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _lookForUpdate();
+  }
 
   String get _script => widget.bridge.replaceAll('__NONCE__', _nonce).replaceAll('__ORIGIN__', _site.origin);
 
@@ -106,6 +138,10 @@ class _SitePageState extends State<SitePage> {
       if (!await _saver.fetch(url, name)) _say('Could not save the file.');
       return null;
     });
+    _on('media', (a) async {
+      widget.media?.show(Map<String, dynamic>.from(a[0] as Map));
+      return null;
+    });
     _on('checkUpdate', (a) async {
       if (mounted) await checkForUpdate(context);
       return null;
@@ -144,6 +180,9 @@ class _SitePageState extends State<SitePage> {
       await web?.evaluateJavascript(source: 'document.exitFullscreen && document.exitFullscreen()');
     } else if (web != null && await web.canGoBack()) {
       await web.goBack();
+    } else if (Platform.isAndroid && (widget.media?.playing ?? false)) {
+      // Closing the screen would stop the music: go to the home screen instead.
+      await _app.invokeMethod<void>('background');
     } else {
       await SystemNavigator.pop();
     }
@@ -198,7 +237,10 @@ class _SitePageState extends State<SitePage> {
       onPermissionRequest: (c, request) => _permission(request),
       onEnterFullscreen: (c) => _setFullscreen(true),
       onExitFullscreen: (c) => _setFullscreen(false),
-      onLoadStart: (c, url) => setState(() => _failed = false),
+      onLoadStart: (c, url) {
+        widget.media?.clear();
+        setState(() => _failed = false);
+      },
       onLoadStop: (c, url) => setState(() => _loading = false),
       onReceivedError: (c, request, error) {
         if (request.isForMainFrame ?? false) {
@@ -208,8 +250,15 @@ class _SitePageState extends State<SitePage> {
           });
         }
       },
-      onRenderProcessGone: (c, detail) => c.reload(),
-      onWebContentProcessDidTerminate: (c) => c.reload(),
+      onRenderProcessGone: (c, detail) {
+        widget.media?.clear();
+        setState(() => _loading = true);
+        c.reload();
+      },
+      onWebContentProcessDidTerminate: (c) {
+        setState(() => _loading = true);
+        c.reload();
+      },
     );
 
     return PopScope(
@@ -225,12 +274,26 @@ class _SitePageState extends State<SitePage> {
           right: !_fullscreen,
           child: Stack(children: [
             webView,
-            if (_loading) const _Cover(children: [CircularProgressIndicator(), Text('Waking up Couchside…')]),
+            // Fades away once the website has loaded.
+            IgnorePointer(
+              ignoring: !_loading,
+              child: AnimatedOpacity(
+                opacity: _loading ? 1 : 0,
+                duration: const Duration(milliseconds: 350),
+                child: _loading ? const _Splash() : const ColoredBox(color: _background, child: SizedBox.expand()),
+              ),
+            ),
             if (_failed)
               _Cover(children: [
                 const Text('Couchside could not be reached.'),
                 FilledButton(
-                  onPressed: () => _web?.loadUrl(urlRequest: URLRequest(url: WebUri(siteUrl))),
+                  onPressed: () {
+                    setState(() {
+                      _failed = false;
+                      _loading = true;
+                    });
+                    _web?.loadUrl(urlRequest: URLRequest(url: WebUri(siteUrl)));
+                  },
                   child: const Text('Try again'),
                 ),
                 TextButton(onPressed: () => checkForUpdate(context), child: const Text('Check for updates')),
@@ -257,6 +320,32 @@ class _SitePageState extends State<SitePage> {
       ),
     );
   }
+}
+
+/// The logo, gently pulsing, with a progress line: shown while the website loads.
+class _Splash extends StatefulWidget {
+  const _Splash();
+
+  @override
+  State<_Splash> createState() => _SplashState();
+}
+
+class _SplashState extends State<_Splash> with SingleTickerProviderStateMixin {
+  late final _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))..repeat(reverse: true);
+  late final _scale = Tween(begin: 0.94, end: 1.04).animate(CurvedAnimation(parent: _pulse, curve: Curves.easeInOut));
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _Cover(children: [
+        ScaleTransition(scale: _scale, child: Image.asset('assets/splash.png', width: 112, height: 112)),
+        const Text('Couchside', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+        const SizedBox(width: 140, child: LinearProgressIndicator(minHeight: 3)),
+      ]);
 }
 
 class _Cover extends StatelessWidget {
