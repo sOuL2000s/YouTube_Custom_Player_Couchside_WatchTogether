@@ -197,6 +197,8 @@ class _SitePageState extends State<SitePage> with WidgetsBindingObserver {
       ]),
       initialSettings: InAppWebViewSettings(
         mediaPlaybackRequiresUserGesture: false,
+        // Android: never tell the page it is hidden. Without this YouTube stops as soon as the app is left.
+        allowBackgroundAudioPlaying: true,
         allowsInlineMediaPlayback: true,
         allowsPictureInPictureMediaPlayback: true,
         useShouldOverrideUrlLoading: true,

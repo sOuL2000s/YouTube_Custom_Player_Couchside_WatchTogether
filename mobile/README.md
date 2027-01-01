@@ -35,9 +35,9 @@ re-signed every 7 days). TestFlight or the App Store need a paid Apple Developer
 ## Differences from the website in a browser
 - Screen sharing is not available (the website also hides it on phones).
 - Picture-in-picture is weaker than in the installed web app.
-- **Background play (Android):** a media service keeps the app alive and shows notification, lock-screen and headset
-  controls. YouTube pauses its own player when hidden and the website presses play again, so expect a short gap, and
-  it may not resume on every phone. If playback stops after a while, set the app's battery use to *Unrestricted*.
+- **Background play (Android):** the web view is never told it is hidden (`allowBackgroundAudioPlaying`), so the
+  player keeps going when you leave the app or lock the screen, and a media service shows the notification, lock-screen
+  and headset controls. If a phone still stops it after a while, set the app's battery use to *Unrestricted*.
 - **Background play (iOS):** torrent and direct audio/video can continue with Lock Screen controls; iOS suspends the
   YouTube player, so YouTube songs stop.
 - YouTube's terms do not allow background play of its embedded player: do not publish this app on an app store.
